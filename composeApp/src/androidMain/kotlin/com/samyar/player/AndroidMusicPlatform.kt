@@ -13,6 +13,7 @@ import android.os.Looper
 import android.provider.MediaStore
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -32,6 +33,7 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     private val scanRunning = AtomicBoolean(false)
     private val refreshPending = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val preferences = context.getSharedPreferences("samyar_player", Context.MODE_PRIVATE)
     private val refreshFromMediaStore = Runnable { scanLibraryInternal() }
     private val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
     private val controllerFuture: ListenableFuture<MediaController> = MediaController.Builder(context, sessionToken).buildAsync()
@@ -157,6 +159,30 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     override fun next() { controller?.seekToNextMediaItem() }
     override fun previous() { controller?.seekToPreviousMediaItem() }
     override fun seekTo(positionMs: Long) { controller?.seekTo(positionMs) }
+
+    override fun isShuffleEnabled(): Boolean = controller?.shuffleModeEnabled == true
+    override fun setShuffleEnabled(enabled: Boolean) { controller?.shuffleModeEnabled = enabled }
+    override fun repeatMode(): RepeatMode = when (controller?.repeatMode) {
+        Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+        Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+        else -> RepeatMode.OFF
+    }
+    override fun setRepeatMode(mode: RepeatMode) {
+        controller?.repeatMode = when (mode) {
+            RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+            RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+            RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+        }
+    }
+
+    override fun favoriteTrackIds(): Set<String> =
+        preferences.getStringSet("favorite_track_ids", emptySet())?.toSet() ?: emptySet()
+
+    override fun setFavorite(track: MusicTrack, favorite: Boolean) {
+        val updated = favoriteTrackIds().toMutableSet()
+        if (favorite) updated.add(track.id) else updated.remove(track.id)
+        preferences.edit().putStringSet("favorite_track_ids", updated).apply()
+    }
 
     override fun currentTrack(): MusicTrack? {
         val active = controller ?: return selected
