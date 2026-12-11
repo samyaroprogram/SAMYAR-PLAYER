@@ -98,3 +98,14 @@ This working copy is an implementation preview, not a completed/release-certifie
 - `:composeApp:compileKotlinDesktop :composeApp:desktopTest` passed locally after the shared UI changes. The four existing sync-guard tests passed.
 - A local `:composeApp:assembleDebug` attempt could not start because this Windows workspace has no configured Android SDK path (`ANDROID_HOME` / `local.properties`). This is an environment blocker, not a source compile result. A fresh GitHub Actions Android build is required to verify Android-specific source compilation and produce the updated APK.
 - Still required: install the fresh APK on the user's phone, compare playback against a known 1.0x player, verify first-run permission and background behavior, inspect the phone layout, and confirm a newly downloaded audio file appears after MediaStore indexes it.
+
+## 2026-12-12 — build correction and platform control wiring
+
+- Android CI initially failed at Kotlin compilation because `MainActivity.onRequestPermissionsResult` used `Array<out String>` instead of the `Array<String>` override signature expected by the current AndroidX activity API. Corrected the signature in commit `0e146f7`.
+- Android CI build on commit `0e146f7` passed and uploaded `SAMYAR-PLAYER-Android-APK` (run `48870907547`).
+- Wired Android favorites to app-private `SharedPreferences`, and Android shuffle/repeat to the Media3 `MediaController` (`636f4d7`). Android CI build passed again on this source (`48871086037`) and uploaded a fresh APK.
+- Persisted selected Windows music-folder roots in the desktop Preferences store (`406ad61`), so the user's selected folders are restored on later launches.
+- Verified locally after the desktop folder persistence change: `:composeApp:desktopTest :composeApp:compileKotlinDesktop` PASS; `:composeApp:packageMsi :composeApp:packageExe` PASS.
+- Latest local Windows installers copied to `C:\Users\Asus\Downloads\SAMYARPLAYER-0.1.0-406ad61.msi` (61,669,109 bytes) and `C:\Users\Asus\Downloads\SAMYARPLAYER-0.1.0-406ad61.exe` (62,337,536 bytes).
+- The latest commit's CI run is `https://github.com/samyaroprogram/player-samyar/actions/runs/48871372934`; Android is green, Windows packaging was still running when this report was updated.
+- Remaining major scope: editable/persistent playlists and queue, play history/statistics, lyrics UI/sidecar loading, Android audio effects, and real secure SAMYAR Connect pairing/transport. No claim is made that these are shipped.

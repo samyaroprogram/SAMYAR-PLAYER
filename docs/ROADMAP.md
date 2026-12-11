@@ -11,7 +11,8 @@ All items below are in the requested product scope. A checked box means the feat
 - [ ] More codecs: FLAC, OGG, M4A/AAC, ALAC where a maintained decoder is available
 - [ ] Smart search, filters, sorting, albums, artists, folders and recently added views
 - [ ] Editable playlists: create, rename, delete, reorder, duplicate and persistent queue
-- [ ] Local favorites and settings persistence on both platforms
+- [x] Local favorites persistence on both platforms
+- [x] Persist selected Windows music folders between launches
 
 ## Lyrics and listening experience
 - [x] Shared timestamped LRC parser and active-line lookup foundation
