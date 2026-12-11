@@ -61,6 +61,9 @@ jobs:
           java-version: '17'
           cache: gradle
 
+      - name: Run shared protocol tests
+        run: .\gradlew.bat --no-daemon :composeApp:desktopTest
+
       - name: Build Windows installers
         shell: pwsh
         run: |

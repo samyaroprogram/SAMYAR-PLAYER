@@ -24,7 +24,7 @@ All items below are in the requested product scope. A checked box means the feat
 - [ ] Theme selection and persistent appearance settings
 
 ## SAMYAR Connect — local network only
-- [x] Shared playback-sync message model foundation
+- [x] Shared playback-sync message model plus per-session input validation and replay-sequence guard (unit tested; not network authentication or transport)
 - [ ] Explicit pairing with confirmation on both devices and short-lived pairing codes/QR
 - [ ] Windows and Android can each act as host or listener
 - [ ] Synchronized play, pause, track changes and seek with drift correction

@@ -9,8 +9,10 @@ The project has moved beyond the original UI-only starter. It now contains a rea
 - Android: MediaStore audio scan, version-aware media permission check, Media3 ExoPlayer + MediaSessionService integration.
 - Windows: user-selected folder scan, recursive indexing, Java Sound playback with MP3 SPI support.
 - Shared UI: local library, search, queue view, Now Playing, seek, previous/next, and mini-player connected to the platform player.
+- Windows: local favorites, shuffle/repeat, 5-band PCM equalizer and playback-data visualizer.
+- Shared foundations: LRC timestamp parsing and a tested playback-sync message validator/replay-sequence guard.
 
-**This is not yet a complete/release-verified product.** The Windows source compiles and Windows MSI/EXE packages have been produced. Android compilation/device testing is still pending SDK setup. Playback must still be exercised with real audio on both platforms. Persistence, favorites, editable playlists, history/statistics, LRC lyrics, supported audio effects, and optional Wi-Fi sync are not implemented yet. Follow `PRODUCT_SPEC.md`; do not describe planned features as shipped.
+**This is not yet a complete/release-verified product.** Windows compilation and MSI/EXE packaging are verified; Android CI/device testing is still pending. Playback must still be exercised with real audio on both platforms. Cross-platform database persistence, Android favorites, editable/persistent playlists and queue, history/statistics, the LRC lyrics screen, Android audio effects, and actual SAMYAR Connect networking/pairing are not implemented yet. The sync validator is not network authentication or encryption. Follow `PRODUCT_SPEC.md`; do not describe planned features as shipped.
 
 ## Product rules
 - Core player works offline.

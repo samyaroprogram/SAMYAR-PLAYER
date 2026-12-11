@@ -90,6 +90,60 @@ data class PlaybackSyncMessage(
     val sentAtEpochMs: Long
 )
 
+enum class SyncRejectionReason {
+    WRONG_SESSION, INVALID_SEQUENCE, REPLAYED_SEQUENCE, INVALID_TRACK_ID,
+    MISSING_TRACK_ID, INVALID_POSITION, INVALID_TIMESTAMP, STALE_MESSAGE
+}
+
+sealed interface SyncValidationResult {
+    data object Accepted : SyncValidationResult
+    data class Rejected(val reason: SyncRejectionReason) : SyncValidationResult
+}
+
+/**
+ * Stateful protocol guard for one already-authenticated playback session.
+ * This is input validation/replay ordering only: it does not authenticate peers,
+ * encrypt traffic, or make an unauthenticated network transport safe.
+ */
+class PlaybackSyncGuard(
+    private val expectedSessionId: String,
+    private val maxClockSkewMs: Long = 30_000L,
+    private val maxPositionMs: Long = 86_400_000L
+) {
+    private var lastAcceptedSequence = -1L
+
+    fun validate(message: PlaybackSyncMessage, nowEpochMs: Long): SyncValidationResult {
+        val rejection = when {
+            expectedSessionId.isBlank() || expectedSessionId.length > MAX_SESSION_ID_LENGTH ||
+                message.sessionId != expectedSessionId -> SyncRejectionReason.WRONG_SESSION
+            message.sequence < 0L -> SyncRejectionReason.INVALID_SEQUENCE
+            message.sequence <= lastAcceptedSequence -> SyncRejectionReason.REPLAYED_SEQUENCE
+            (message.command == SyncCommand.PLAY || message.command == SyncCommand.TRACK_CHANGED) &&
+                message.trackId.isNullOrBlank() -> SyncRejectionReason.MISSING_TRACK_ID
+            message.trackId != null && (message.trackId.isBlank() || message.trackId.length > MAX_TRACK_ID_LENGTH) ->
+                SyncRejectionReason.INVALID_TRACK_ID
+            message.positionMs !in 0L..maxPositionMs -> SyncRejectionReason.INVALID_POSITION
+            message.sentAtEpochMs <= 0L || nowEpochMs <= 0L || maxClockSkewMs < 0L ->
+                SyncRejectionReason.INVALID_TIMESTAMP
+            absoluteDifference(message.sentAtEpochMs, nowEpochMs) > maxClockSkewMs ->
+                SyncRejectionReason.STALE_MESSAGE
+            else -> null
+        }
+
+        if (rejection != null) return SyncValidationResult.Rejected(rejection)
+        lastAcceptedSequence = message.sequence
+        return SyncValidationResult.Accepted
+    }
+
+    private fun absoluteDifference(a: Long, b: Long): Long =
+        if (a >= b) a - b else b - a
+
+    private companion object {
+        const val MAX_SESSION_ID_LENGTH = 128
+        const val MAX_TRACK_ID_LENGTH = 512
+    }
+}
+
 data class PlayerPreferences(
     val themeId: String = "midnight-violet",
     val crossfadeMs: Int = 0,

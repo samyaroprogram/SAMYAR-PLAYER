@@ -67,11 +67,22 @@ The installer tasks completed successfully and wrote both files. This confirms p
 - Verified `:composeApp:compileKotlinDesktop` after these changes: PASS, exit 0. One existing deprecation warning remains in `desktopMain/Main.kt` for `painterResource(String)`.
 - This is a scope and shared-core foundation update, not a claim that every roadmap feature is already shipped. LAN transport/security, UI wiring, persistent database, Android effects and Android build/device testing remain outstanding.
 
+## 2026-12-11 — verified follow-up
+
+- Added `PlaybackSyncGuard` in `FeatureCore.kt` to validate a single expected session, require monotonically increasing sequence numbers, reject replay/out-of-order messages, validate track IDs and playback positions, and enforce a configurable message timestamp window.
+- Added four common unit tests for valid messages, replay/order rejection, session/track validation, invalid positions, and stale/future timestamps.
+- Verified `:composeApp:desktopTest :composeApp:compileKotlinDesktop`: PASS, exit 0 (4 tests passed).
+- Rebuilt Windows MSI and EXE after the protocol-validation changes: PASS, exit 0. Outputs are `composeApp/build/compose/binaries/main/msi/SAMYARPLAYER-0.1.0.msi` (61,656,821 bytes) and `composeApp/build/compose/binaries/main/exe/SAMYARPLAYER-0.1.0.exe` (62,325,248 bytes).
+- The first GitHub Actions run failed because `android-actions/setup-android@v3` attempted to install the removed Android SDK `tools` package. Updated the workflow to `setup-android@v4`, explicitly install `platform-tools`, and install only Platform 36 + Build Tools 36.0.0; also updated checkout/setup-java actions.
+- The corrected workflow run is `https://github.com/samyaroprogram/player-samyar/actions/runs/48867128442`; Android SDK setup, component installation, APK compilation, and APK artifact upload all passed. Windows packaging was still running at report time.
+- The protocol guard is not a network transport, pairing system, peer authentication, or encryption. SAMYAR Connect remains disabled/unimplemented until secure pairing, authenticated LAN transport, UI, and cross-platform tests exist.
+
 ## Repository / publishing
 
-- Git is not currently available in PATH in this workspace.
-- No commit or GitHub push was performed.
-- No remote repository was modified.
+- Git 2.56.1 is installed at `C:\Program Files\Git\cmd\git.exe`; the current tool shell may not refresh PATH, so commands use the absolute executable path.
+- Public repository: `https://github.com/samyaroprogram/player-samyar`, branch `main`.
+- Initial project commit `40c3d9a` was pushed to `main`; CI correction commit `1723c63` was pushed and triggered workflow run `48867128442`.
+- The protocol-validation source/tests, README/roadmap updates, and CI test step described above are included in the next follow-up commit to `main`.
 
 ## Honesty note
 
