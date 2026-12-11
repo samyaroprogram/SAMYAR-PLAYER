@@ -62,6 +62,7 @@ private class DesktopMusicPlatform : MusicPlatform {
             if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
                 val folder = chooser.selectedFile.toPath()
                 selectedRoots.add(folder)
+                persistSelectedRoots()
                 Thread({
                     try {
                         val found = selectedRoots.flatMap(::scanFolder).distinctBy { it.id }
@@ -270,6 +271,17 @@ private class DesktopMusicPlatform : MusicPlatform {
     override fun release() = stopAudio()
 
     companion object {
-        private val selectedRoots = java.util.Collections.synchronizedSet(mutableSetOf<Path>())
+        private val rootPreferences = Preferences.userNodeForPackage(DesktopMusicPlatform::class.java)
+        private val selectedRoots = java.util.Collections.synchronizedSet(
+            rootPreferences.get("selectedMusicRoots", "")
+                .split('\n')
+                .filter { it.isNotBlank() }
+                .mapNotNull { raw -> runCatching { Path.of(raw) }.getOrNull() }
+                .toMutableSet()
+        )
+
+        private fun persistSelectedRoots() {
+            rootPreferences.put("selectedMusicRoots", selectedRoots.joinToString("\n") { it.toString() })
+        }
     }
 }
