@@ -1,0 +1,44 @@
+package com.samyar.player
+
+/** A real local audio item. The location is a platform URI or canonical file path. */
+data class MusicTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val location: String,
+    val format: String
+)
+
+enum class RepeatMode { OFF, ALL, ONE }
+
+interface MusicPlatform {
+    fun scanLibrary(onResult: (List<MusicTrack>) -> Unit, onError: (String) -> Unit)
+    fun chooseMusicFolder(onResult: (List<MusicTrack>) -> Unit, onError: (String) -> Unit)
+    fun play(track: MusicTrack, onError: (String) -> Unit)
+    fun togglePlayback()
+    fun next()
+    fun previous()
+    fun seekTo(positionMs: Long)
+    fun isShuffleEnabled(): Boolean = false
+    fun setShuffleEnabled(enabled: Boolean) {}
+    fun repeatMode(): RepeatMode = RepeatMode.OFF
+    fun setRepeatMode(mode: RepeatMode) {}
+    fun favoriteTrackIds(): Set<String> = emptySet()
+    fun setFavorite(track: MusicTrack, favorite: Boolean) {}
+    fun currentTrack(): MusicTrack?
+    fun isPlaying(): Boolean
+    fun positionMs(): Long
+    fun durationMs(): Long
+    fun supportsEqualizer(): Boolean = false
+    fun isEqualizerEnabled(): Boolean = false
+    fun setEqualizerEnabled(enabled: Boolean) {}
+    fun equalizerBandsDb(): List<Float> = emptyList()
+    fun setEqualizerBand(index: Int, gainDb: Float) {}
+    fun supportsVisualizer(): Boolean = false
+    fun visualizerLevels(): List<Float> = emptyList()
+    fun release()
+}
+
+expect fun createMusicPlatform(context: Any? = null): MusicPlatform
