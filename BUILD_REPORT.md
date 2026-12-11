@@ -87,3 +87,14 @@ The installer tasks completed successfully and wrote both files. This confirms p
 ## Honesty note
 
 This working copy is an implementation preview, not a completed/release-certified music player. Only the Windows desktop Kotlin compilation and Windows installer packaging listed above are verified so far. Android and real-audio behavior still require their stated tests.
+
+## 2026-12-12 — Android usability and library refresh update
+
+- Android playback now explicitly sets Media3 playback speed to `1.0x` in the playback service and before loading a track. The actual device audio still needs listening verification because the user's report may also be caused by source audio/device behavior.
+- Android library scanning now queries the full MediaStore audio collection without filtering on `IS_MUSIC`, so audio files indexed under Downloads are included even when Android does not classify them as music.
+- The app scans automatically when opened after permission is granted. A MediaStore `ContentObserver` debounces new/removed audio changes and refreshes the list while the app is running. The permission callback retries the initial scan after access is granted.
+- The MediaStore remains the source of truth: the app does not copy audio into private app storage. The library is reconstructed after restart; newly downloaded audio appears after Android indexes it. A download that Android has not indexed yet cannot be surfaced until the system indexes it or the user refreshes.
+- Reworked the Android phone layout: labeled bottom navigation (Home, Library, Favorites, Search, More), compact mobile mini-player, vertical Now Playing layout, compact track rows, mobile home hero, and a More page that exposes Queue, Now Playing, Equalizer and Settings. Desktop layout remains on the wide-screen branch.
+- `:composeApp:compileKotlinDesktop :composeApp:desktopTest` passed locally after the shared UI changes. The four existing sync-guard tests passed.
+- A local `:composeApp:assembleDebug` attempt could not start because this Windows workspace has no configured Android SDK path (`ANDROID_HOME` / `local.properties`). This is an environment blocker, not a source compile result. A fresh GitHub Actions Android build is required to verify Android-specific source compilation and produce the updated APK.
+- Still required: install the fresh APK on the user's phone, compare playback against a known 1.0x player, verify first-run permission and background behavior, inspect the phone layout, and confirm a newly downloaded audio file appears after MediaStore indexes it.

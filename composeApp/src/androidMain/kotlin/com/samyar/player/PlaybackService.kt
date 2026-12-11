@@ -1,6 +1,7 @@
 package com.samyar.player
 
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 
@@ -12,6 +13,9 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val exoPlayer = ExoPlayer.Builder(this).build()
+        // Make the intended normal playback rate explicit instead of relying on a
+        // potentially retained controller/session parameter.
+        exoPlayer.setPlaybackParameters(PlaybackParameters(1f, 1f))
         player = exoPlayer
         mediaSession = MediaSession.Builder(this, exoPlayer).build()
     }

@@ -5,8 +5,11 @@ import android.app.Activity
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -14,6 +17,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 
 actual fun createMusicPlatform(context: Any?): MusicPlatform =
     AndroidMusicPlatform(requireNotNull(context as? Context) { "Android Context is required" })
@@ -23,10 +27,28 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     @Volatile private var queue: List<MusicTrack> = emptyList()
     @Volatile private var selected: MusicTrack? = null
     @Volatile private var controller: MediaController? = null
+    @Volatile private var latestResult: ((List<MusicTrack>) -> Unit)? = null
+    @Volatile private var latestError: ((String) -> Unit)? = null
+    private val scanRunning = AtomicBoolean(false)
+    private val refreshPending = AtomicBoolean(false)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val refreshFromMediaStore = Runnable { scanLibraryInternal() }
     private val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
     private val controllerFuture: ListenableFuture<MediaController> = MediaController.Builder(context, sessionToken).buildAsync()
+    private val mediaObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            super.onChange(selfChange, uri)
+            // MediaProvider publishes additions/removals/metadata changes for downloaded audio.
+            // Debounce bursts so one multi-file download does not launch many scans.
+            mainHandler.removeCallbacks(refreshFromMediaStore)
+            mainHandler.postDelayed(refreshFromMediaStore, MEDIA_REFRESH_DEBOUNCE_MS)
+        }
+    }
 
     init {
+        context.contentResolver.registerContentObserver(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, mediaObserver
+        )
         controllerFuture.addListener({
             runCatching {
                 controller = controllerFuture.get()
@@ -36,11 +58,23 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     }
 
     override fun scanLibrary(onResult: (List<MusicTrack>) -> Unit, onError: (String) -> Unit) {
+        latestResult = onResult
+        latestError = onError
+        scanLibraryInternal()
+    }
+
+    override fun refreshLibrary() = scanLibraryInternal()
+
+    private fun scanLibraryInternal() {
         val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
             else Manifest.permission.READ_EXTERNAL_STORAGE
         if (context.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
             (context as? Activity)?.requestPermissions(arrayOf(permission), REQUEST_AUDIO_PERMISSION)
-            onError("برای دسترسی به آهنگ‌های دستگاه، مجوز موسیقی را تأیید کن و دوباره اسکن را بزن.")
+            latestError?.invoke("برای نمایش خودکار آهنگ‌ها، مجوز دسترسی به موسیقی را تأیید کن.")
+            return
+        }
+        if (!scanRunning.compareAndSet(false, true)) {
+            refreshPending.set(true)
             return
         }
         Thread({
@@ -52,9 +86,11 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
                     MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.MIME_TYPE
                 )
                 val found = mutableListOf<MusicTrack>()
+                // Query the audio collection without IS_MUSIC filtering. This also includes
+                // legitimate audio files saved under Downloads that Android classifies as non-music.
                 context.contentResolver.query(
-                    collection, projection, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null,
-                    "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+                    collection, projection, null, null,
+                    "${MediaStore.Audio.Media.DATE_ADDED} DESC, ${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
                 )?.use { cursor ->
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
                     val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
@@ -77,9 +113,12 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
                 }
                 library = found
                 queue = found
-                onResult(found)
+                latestResult?.invoke(found)
             } catch (e: Exception) {
-                onError(e.message ?: "اسکن کتابخانه موسیقی ناموفق بود")
+                latestError?.invoke(e.message ?: "اسکن کتابخانه موسیقی ناموفق بود")
+            } finally {
+                scanRunning.set(false)
+                if (refreshPending.getAndSet(false)) mainHandler.postDelayed(refreshFromMediaStore, MEDIA_REFRESH_DEBOUNCE_MS)
             }
         }, "samyar-media-store-scan").apply { isDaemon = true; start() }
     }
@@ -91,6 +130,9 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
         selected = track
         if (library.any { it.id == track.id }) queue = library
         val active = controller ?: return
+        // Keep playback at normal pitch and speed even if a controller or previous session
+        // supplied different playback parameters.
+        active.setPlaybackSpeed(1f)
         val items = queue.map { item ->
             MediaItem.Builder().setMediaId(item.id).setUri(item.location)
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(item.title)
@@ -127,10 +169,15 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     override fun durationMs(): Long = controller?.duration?.takeIf { it > 0L } ?: currentTrack()?.durationMs ?: 0L
 
     override fun release() {
+        mainHandler.removeCallbacks(refreshFromMediaStore)
+        runCatching { context.contentResolver.unregisterContentObserver(mediaObserver) }
         controller?.release()
         controller = null
         controllerFuture.cancel(false)
     }
 
-    companion object { private const val REQUEST_AUDIO_PERMISSION = 8123 }
+    companion object {
+        private const val REQUEST_AUDIO_PERMISSION = 8123
+        private const val MEDIA_REFRESH_DEBOUNCE_MS = 900L
+    }
 }

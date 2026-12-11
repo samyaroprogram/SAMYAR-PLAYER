@@ -15,6 +15,8 @@ enum class RepeatMode { OFF, ALL, ONE }
 
 interface MusicPlatform {
     fun scanLibrary(onResult: (List<MusicTrack>) -> Unit, onError: (String) -> Unit)
+    /** Re-run the last library scan, for example after an Android permission prompt. */
+    fun refreshLibrary() {}
     fun chooseMusicFolder(onResult: (List<MusicTrack>) -> Unit, onError: (String) -> Unit)
     fun play(track: MusicTrack, onError: (String) -> Unit)
     fun togglePlayback()
