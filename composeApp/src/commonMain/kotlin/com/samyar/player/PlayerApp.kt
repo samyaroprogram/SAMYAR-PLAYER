@@ -776,7 +776,7 @@ private fun ConnectPage(
             }
         }
         Spacer(Modifier.height(12.dp))
-        SettingCard("SECURITY", "Ephemeral ECDH + HMAC", "A six-digit short-authentication string must match and be confirmed on both devices. Commands are authenticated, ordered and replay-checked. Only private IPv4 LAN peers are accepted.")
+        SettingCard("SECURITY", "ECDH + AES-GCM + HMAC", "A six-digit short-authentication string must match and be confirmed on both devices. Command frames are encrypted, authenticated, ordered and replay-checked. Only private IPv4 LAN peers are accepted.")
     }
 }
 

@@ -134,6 +134,7 @@ class LanConnectTransport {
                 writeFrame(TYPE_CONFIRM, 0L, byteArrayOf(1), id)
                 if (remoteConfirmed) {
                     paired = true
+                    connection?.soTimeout = 0
                     status("Connected and authenticated", id)
                 } else {
                     status("Confirmation sent; waiting for the other device", id)
@@ -318,6 +319,7 @@ class LanConnectTransport {
                     remoteConfirmed = true
                     if (localConfirmed) {
                         paired = true
+                        connection?.soTimeout = 0
                         status("Connected and authenticated", id)
                     } else {
                         status("Peer confirmed; waiting for your confirmation", id)
