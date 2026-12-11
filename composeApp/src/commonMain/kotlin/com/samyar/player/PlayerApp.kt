@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -345,7 +346,7 @@ private fun TopBar(page: PlayerPage, trackCount: Int, onSearch: () -> Unit, mobi
 }
 
 @Composable
-private fun PlayerContent(
+private fun ColumnScope.PlayerContent(
     page: PlayerPage, tracks: List<MusicTrack>, current: MusicTrack?, playing: Boolean,
     position: Long, duration: Long, search: String, onSearch: (String) -> Unit,
     navigate: (PlayerPage) -> Unit, onPlay: (MusicTrack) -> Unit, onScan: () -> Unit,
@@ -358,7 +359,7 @@ private fun PlayerContent(
     onConnectHostChange: (String) -> Unit, onConnectHost: () -> Unit, onConnectToHost: () -> Unit,
     onConnectConfirm: () -> Unit, onConnectStop: () -> Unit, onConnectSend: (String, Long) -> Unit
 ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = if (mobile) 16.dp else 28.dp, vertical = if (mobile) 8.dp else 12.dp)) {
+    Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (mobile) 16.dp else 28.dp, vertical = if (mobile) 8.dp else 12.dp)) {
         when (page) {
             PlayerPage.Home -> HomePage(tracks, current, playing, levels, onScan, scanning, onPlay, navigate, mobile)
             PlayerPage.Library -> LibraryPage(tracks, current, onScan, scanning, onPlay, mobile) { track ->
