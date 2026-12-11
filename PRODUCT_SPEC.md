@@ -6,6 +6,13 @@
 
 This document is the source of truth for implementation. A screen or button is not a feature until it is wired to real state and its behavior is tested.
 
+## Current implementation snapshot — 2026-12-12
+
+- The shared app now has persistent local playlists, an editable queue, favorites, listening-session history/statistics, an LRC lyrics screen and EQ presets. Android uses SharedPreferences; Windows uses chunked Java Preferences. The specified SQLDelight/SQLite schema, migrations, backup/restore and repository layer remain outstanding.
+- Windows has a real 5-band PCM EQ. Android has a native audio-session `Equalizer` bridge, but support varies by device and needs real-phone verification.
+- SAMYAR Connect currently supports manual-IP host/client pairing and remote play/pause/seek/next/previous over a private IPv4 subnet. It uses ephemeral P-256 ECDH, a six-digit SAS confirmed on both sides, directional AES-GCM keys, HMAC-SHA256 frame authentication and replay checks. It does not yet sync libraries/queues/playlists, discover devices with mDNS/QR, persist peer identities, or transfer audio.
+- Desktop shared-code compilation/tests pass. Android-specific build and phone QA, plus two-device LAN integration/security review, remain release gates. See `BUILD_REPORT.md` and `docs/ROADMAP.md` for the exact state.
+
 ## 1. Brand and experience
 - Keep the supplied original SAMYAR PLAYER logo and icon assets. Use them in Android launcher, Windows installer/executable, splash, and in-app brand header.
 - Premium dark UI with restrained violet/electric-blue accents; accessible contrast and scalable layouts.

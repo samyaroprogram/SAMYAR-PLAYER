@@ -34,6 +34,7 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     private val refreshPending = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val preferences = context.getSharedPreferences("samyar_player", Context.MODE_PRIVATE)
+    private val connectTransport = LanConnectTransport()
     private val refreshFromMediaStore = Runnable { scanLibraryInternal() }
     private val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
     private val controllerFuture: ListenableFuture<MediaController> = MediaController.Builder(context, sessionToken).buildAsync()
@@ -54,6 +55,15 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
         controllerFuture.addListener({
             runCatching {
                 controller = controllerFuture.get()
+                val gains = preferences.getString("eq_gains", "0,0,0,0,0")!!.split(',').mapNotNull { it.toFloatOrNull() }
+                gains.take(5).forEachIndexed { index, gain -> PlaybackService.setEqualizerBand(index, gain) }
+                PlaybackService.setEqualizerEnabled(preferences.getBoolean("eq_enabled", false))
+                controller?.shuffleModeEnabled = preferences.getBoolean("shuffle_enabled", false)
+                controller?.repeatMode = when (runCatching { RepeatMode.valueOf(preferences.getString("repeat_mode", "OFF") ?: "OFF") }.getOrDefault(RepeatMode.OFF)) {
+                    RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+                    RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+                    RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+                }
                 selected?.let { pending -> play(pending) {} }
             }
         }, Executor { it.run() })
@@ -114,7 +124,9 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
                     }
                 }
                 library = found
-                queue = found
+                val savedQueue = queueTrackIds()
+                queue = if (savedQueue.isEmpty()) found else savedQueue.mapNotNull { id -> found.firstOrNull { it.id == id } }
+                    .ifEmpty { found }
                 latestResult?.invoke(found)
             } catch (e: Exception) {
                 latestError?.invoke(e.message ?: "اسکن کتابخانه موسیقی ناموفق بود")
@@ -130,7 +142,7 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
 
     override fun play(track: MusicTrack, onError: (String) -> Unit) {
         selected = track
-        if (library.any { it.id == track.id }) queue = library
+        if (queue.none { it.id == track.id }) queue = listOf(track) + queue
         val active = controller ?: return
         // Keep playback at normal pitch and speed even if a controller or previous session
         // supplied different playback parameters.
@@ -160,14 +172,19 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     override fun previous() { controller?.seekToPreviousMediaItem() }
     override fun seekTo(positionMs: Long) { controller?.seekTo(positionMs) }
 
-    override fun isShuffleEnabled(): Boolean = controller?.shuffleModeEnabled == true
-    override fun setShuffleEnabled(enabled: Boolean) { controller?.shuffleModeEnabled = enabled }
+    override fun isShuffleEnabled(): Boolean = controller?.shuffleModeEnabled ?: preferences.getBoolean("shuffle_enabled", false)
+    override fun setShuffleEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean("shuffle_enabled", enabled).apply()
+        controller?.shuffleModeEnabled = enabled
+    }
     override fun repeatMode(): RepeatMode = when (controller?.repeatMode) {
         Player.REPEAT_MODE_ALL -> RepeatMode.ALL
         Player.REPEAT_MODE_ONE -> RepeatMode.ONE
-        else -> RepeatMode.OFF
+        Player.REPEAT_MODE_OFF -> RepeatMode.OFF
+        else -> runCatching { RepeatMode.valueOf(preferences.getString("repeat_mode", "OFF") ?: "OFF") }.getOrDefault(RepeatMode.OFF)
     }
     override fun setRepeatMode(mode: RepeatMode) {
+        preferences.edit().putString("repeat_mode", mode.name).apply()
         controller?.repeatMode = when (mode) {
             RepeatMode.OFF -> Player.REPEAT_MODE_OFF
             RepeatMode.ALL -> Player.REPEAT_MODE_ALL
@@ -184,6 +201,110 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
         preferences.edit().putStringSet("favorite_track_ids", updated).apply()
     }
 
+    override fun playlists(): List<MusicPlaylist> =
+        LocalDataCodec.decodePlaylists(preferences.getString("playlists", "") ?: "")
+
+    override fun savePlaylist(playlist: MusicPlaylist) {
+        val updated = playlists().filterNot { it.id == playlist.id } + playlist
+        preferences.edit().putString("playlists", LocalDataCodec.encodePlaylists(updated)).apply()
+    }
+
+    override fun deletePlaylist(id: String) {
+        preferences.edit().putString("playlists", LocalDataCodec.encodePlaylists(playlists().filterNot { it.id == id })).apply()
+    }
+
+    override fun queueTrackIds(): List<String> =
+        (preferences.getString("queue_track_ids", "") ?: "").split('\n').mapNotNull(LocalDataCodec::decode)
+
+    override fun setQueueTrackIds(trackIds: List<String>) {
+        val ids = trackIds.distinct()
+        preferences.edit().putString("queue_track_ids", ids.joinToString("\n") { LocalDataCodec.encode(it) }).apply()
+        queue = ids.mapNotNull { id -> library.firstOrNull { it.id == id } }
+        val active = controller ?: return
+        val wasPlaying = active.isPlaying
+        val selectedNow = currentTrack()
+        val oldPosition = active.currentPosition.coerceAtLeast(0L)
+        val items = queue.map { item ->
+            MediaItem.Builder().setMediaId(item.id).setUri(item.location)
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(item.title).setArtist(item.artist).setAlbumTitle(item.album).build()).build()
+        }
+        if (items.isEmpty()) {
+            active.clearMediaItems()
+            return
+        }
+        val currentIndex = queue.indexOfFirst { it.id == selectedNow?.id }.let { if (it >= 0) it else 0 }
+        active.setMediaItems(items, currentIndex, if (queue.getOrNull(currentIndex)?.id == selectedNow?.id) oldPosition else 0L)
+        active.prepare()
+        if (wasPlaying) active.play() else active.pause()
+    }
+
+    override fun playHistory(): List<PlayRecord> =
+        LocalDataCodec.decodeRecords(preferences.getString("play_history", "") ?: "")
+
+    override fun recordPlay(trackId: String, listenedMs: Long) {
+        if (trackId.isBlank()) return
+        val updated = playHistory() + PlayRecord(trackId, System.currentTimeMillis(), listenedMs.coerceAtLeast(0L))
+        preferences.edit().putString("play_history", LocalDataCodec.encodeRecords(updated)).apply()
+    }
+
+    override fun nowEpochMs(): Long = System.currentTimeMillis()
+    override fun recordsHistoryInBackground(): Boolean = true
+
+    override fun lyricsFor(track: MusicTrack): String? = runCatching {
+        val audioUri = Uri.parse(track.location)
+        val audioColumns = arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DISPLAY_NAME)
+        val audioRow = context.contentResolver.query(audioUri, audioColumns, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) null else Pair(
+                cursor.getString(0) ?: "",
+                cursor.getString(1) ?: return@use null
+            )
+        } ?: return@runCatching null
+        val lrcName = audioRow.second.substringBeforeLast('.', audioRow.second) + ".lrc"
+        val files = MediaStore.Files.getContentUri("external")
+        val projection = arrayOf(MediaStore.MediaColumns._ID)
+        val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?"
+        val sidecarUri = context.contentResolver.query(files, projection, selection, arrayOf(audioRow.first, lrcName), null)?.use { cursor ->
+            if (cursor.moveToFirst()) Uri.withAppendedPath(files, cursor.getLong(0).toString()) else null
+        } ?: return@runCatching null
+        context.contentResolver.openInputStream(sidecarUri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+    }.getOrNull()
+
+    override fun supportsEqualizer(): Boolean = PlaybackService.supportsEqualizer()
+    override fun isEqualizerEnabled(): Boolean = preferences.getBoolean("eq_enabled", false)
+    override fun setEqualizerEnabled(enabled: Boolean) {
+        preferences.edit().putBoolean("eq_enabled", enabled).apply()
+        PlaybackService.setEqualizerEnabled(enabled)
+    }
+    override fun equalizerBandsDb(): List<Float> {
+        val saved = preferences.getString("eq_gains", "0,0,0,0,0")!!.split(',').mapNotNull { it.toFloatOrNull() }
+        return List(5) { index -> saved.getOrElse(index) { 0f } }
+    }
+    override fun setEqualizerBand(index: Int, gainDb: Float) {
+        if (index !in 0..4) return
+        val gains = equalizerBandsDb().toMutableList()
+        gains[index] = gainDb.coerceIn(-12f, 12f)
+        preferences.edit().putString("eq_gains", gains.joinToString(",")).apply()
+        PlaybackService.setEqualizerBand(index, gains[index])
+    }
+
+    override fun startConnectHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
+        connectTransport.startHost({ message -> mainHandler.post { onStatus(message) } }, { command, id, position ->
+            mainHandler.post { onCommand(command, id, position) }
+        })
+    }
+
+    override fun connectToHost(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
+        connectTransport.connect(host, { message -> mainHandler.post { onStatus(message) } }, { command, id, position ->
+            mainHandler.post { onCommand(command, id, position) }
+        })
+    }
+
+    override fun confirmConnectPairing(confirmed: Boolean) = connectTransport.confirmPairing(confirmed)
+    override fun sendConnectCommand(command: String, trackId: String?, positionMs: Long) =
+        connectTransport.sendCommand(command, trackId, positionMs)
+    override fun stopConnect() = connectTransport.stop()
+    override fun isConnectPaired(): Boolean = connectTransport.isPaired()
+
     override fun currentTrack(): MusicTrack? {
         val active = controller ?: return selected
         val id = active.currentMediaItem?.mediaId
@@ -195,6 +316,7 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     override fun durationMs(): Long = controller?.duration?.takeIf { it > 0L } ?: currentTrack()?.durationMs ?: 0L
 
     override fun release() {
+        connectTransport.stop()
         mainHandler.removeCallbacks(refreshFromMediaStore)
         runCatching { context.contentResolver.unregisterContentObserver(mediaObserver) }
         controller?.release()

@@ -15,6 +15,22 @@ import javax.swing.SwingUtilities
 
 private val supportedExtensions = setOf("mp3", "wav", "aiff", "aif", "au")
 
+/** java.util.prefs values are limited to roughly 8 KiB; split durable collections safely. */
+private fun Preferences.getLargeValue(key: String): String {
+    val count = getInt("$key.chunks", -1)
+    if (count < 0) return get(key, "") // one-time compatibility with older single-value data
+    return (0 until count).joinToString("") { get("$key.$it", "") }
+}
+
+private fun Preferences.putLargeValue(key: String, value: String) {
+    val chunks = value.chunked(1_800)
+    val previousCount = getInt("$key.chunks", 0)
+    chunks.forEachIndexed { index, chunk -> put("$key.$index", chunk) }
+    for (index in chunks.size until previousCount) remove("$key.$index")
+    putInt("$key.chunks", chunks.size)
+    remove(key)
+}
+
 actual fun createMusicPlatform(context: Any?): MusicPlatform = DesktopMusicPlatform()
 
 private class DesktopMusicPlatform : MusicPlatform {
@@ -29,14 +45,20 @@ private class DesktopMusicPlatform : MusicPlatform {
     @Volatile private var paused = false
     @Volatile private var position = 0L
     @Volatile private var duration = 0L
-    @Volatile private var shuffleEnabled = false
-    @Volatile private var repeat = RepeatMode.OFF
+    private val preferences = Preferences.userNodeForPackage(DesktopMusicPlatform::class.java)
+    @Volatile private var shuffleEnabled = preferences.getBoolean("shuffleEnabled", false)
+    @Volatile private var repeat = runCatching { RepeatMode.valueOf(preferences.get("repeatMode", "OFF")) }.getOrDefault(RepeatMode.OFF)
     private val playbackGeneration = AtomicLong(0L)
     private val lock = Object()
     private val equalizer = PcmEqualizer()
-    private val preferences = Preferences.userNodeForPackage(DesktopMusicPlatform::class.java)
-    @Volatile private var equalizerEnabled = true
+    private val connectTransport = LanConnectTransport()
+    @Volatile private var equalizerEnabled = preferences.getBoolean("equalizerEnabled", true)
     @Volatile private var visualizer = List(24) { 0f }
+
+    init {
+        preferences.get("equalizerGains", "0,0,0,0,0").split(',').mapNotNull { it.toFloatOrNull() }
+            .take(5).forEachIndexed { index, gain -> equalizer.setGain(index, gain) }
+    }
 
     override fun scanLibrary(onResult: (List<MusicTrack>) -> Unit, onError: (String) -> Unit) {
         Thread({
@@ -44,7 +66,8 @@ private class DesktopMusicPlatform : MusicPlatform {
                 val roots = selectedRoots
                 val found = roots.flatMap(::scanFolder).distinctBy { it.id }.sortedBy { it.title.lowercase() }
                 library = found
-                queue = found
+                val savedQueue = queueTrackIds()
+                queue = if (savedQueue.isEmpty()) found else savedQueue.mapNotNull { id -> found.firstOrNull { it.id == id } }.ifEmpty { found }
                 onResult(found)
             } catch (e: Exception) {
                 onError(e.message ?: "Could not scan the selected music folders")
@@ -99,9 +122,8 @@ private class DesktopMusicPlatform : MusicPlatform {
     }
 
     override fun play(track: MusicTrack, onError: (String) -> Unit) {
-        val items = if (library.any { it.id == track.id }) library else queue
-        queue = items
-        index = items.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        if (queue.none { it.id == track.id }) queue = listOf(track) + queue
+        index = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         startTrack(track, 0L, onError)
     }
 
@@ -223,7 +245,7 @@ private class DesktopMusicPlatform : MusicPlatform {
             RepeatMode.ONE -> startTrack(selected ?: return, 0L, onError = {})
             RepeatMode.ALL -> next()
             RepeatMode.OFF -> {
-                if (index in 0 until queue.lastIndex) next()
+                if (index < queue.lastIndex) next()
                 else { playing = false; paused = false }
             }
         }
@@ -249,31 +271,101 @@ private class DesktopMusicPlatform : MusicPlatform {
     override fun positionMs(): Long = position
     override fun durationMs(): Long = duration
     override fun isShuffleEnabled(): Boolean = shuffleEnabled
-    override fun setShuffleEnabled(enabled: Boolean) { shuffleEnabled = enabled }
+    override fun setShuffleEnabled(enabled: Boolean) {
+        shuffleEnabled = enabled
+        preferences.putBoolean("shuffleEnabled", enabled)
+    }
     override fun repeatMode(): RepeatMode = repeat
-    override fun setRepeatMode(mode: RepeatMode) { repeat = mode }
-    override fun favoriteTrackIds(): Set<String> = preferences.get("favoriteTrackIds", "")
+    override fun setRepeatMode(mode: RepeatMode) {
+        repeat = mode
+        preferences.put("repeatMode", mode.name)
+    }
+    override fun favoriteTrackIds(): Set<String> = preferences.getLargeValue("favoriteTrackIds")
         .split('\n').filter { it.isNotBlank() }.toSet()
     override fun setFavorite(track: MusicTrack, favorite: Boolean) {
         val updated = favoriteTrackIds().toMutableSet()
         if (favorite) updated.add(track.id) else updated.remove(track.id)
-        preferences.put("favoriteTrackIds", updated.joinToString("\n"))
+        preferences.putLargeValue("favoriteTrackIds", updated.joinToString("\n"))
+    }
+
+    override fun playlists(): List<MusicPlaylist> = LocalDataCodec.decodePlaylists(preferences.getLargeValue("playlists"))
+
+    override fun savePlaylist(playlist: MusicPlaylist) {
+        val updated = playlists().filterNot { it.id == playlist.id } + playlist
+        preferences.putLargeValue("playlists", LocalDataCodec.encodePlaylists(updated))
+    }
+
+    override fun deletePlaylist(id: String) {
+        preferences.putLargeValue("playlists", LocalDataCodec.encodePlaylists(playlists().filterNot { it.id == id }))
+    }
+
+    override fun queueTrackIds(): List<String> = preferences.getLargeValue("queueTrackIds")
+        .split('\n').mapNotNull(LocalDataCodec::decode)
+
+    override fun setQueueTrackIds(trackIds: List<String>) {
+        val ids = trackIds.distinct()
+        preferences.putLargeValue("queueTrackIds", ids.joinToString("\n") { LocalDataCodec.encode(it) })
+        queue = ids.mapNotNull { id -> library.firstOrNull { it.id == id } }
+        if (queue.isNotEmpty()) index = queue.indexOfFirst { it.id == selected?.id }
+    }
+
+    override fun playHistory(): List<PlayRecord> = LocalDataCodec.decodeRecords(preferences.getLargeValue("playHistory"))
+
+    override fun recordPlay(trackId: String, listenedMs: Long) {
+        if (trackId.isBlank()) return
+        val updated = playHistory() + PlayRecord(trackId, System.currentTimeMillis(), listenedMs.coerceAtLeast(0L))
+        preferences.putLargeValue("playHistory", LocalDataCodec.encodeRecords(updated))
+    }
+
+    override fun nowEpochMs(): Long = System.currentTimeMillis()
+
+    override fun startConnectHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
+        connectTransport.startHost({ message -> SwingUtilities.invokeLater { onStatus(message) } }, { command, id, position ->
+            SwingUtilities.invokeLater { onCommand(command, id, position) }
+        })
+    }
+
+    override fun connectToHost(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
+        connectTransport.connect(host, { message -> SwingUtilities.invokeLater { onStatus(message) } }, { command, id, position ->
+            SwingUtilities.invokeLater { onCommand(command, id, position) }
+        })
+    }
+
+    override fun confirmConnectPairing(confirmed: Boolean) = connectTransport.confirmPairing(confirmed)
+    override fun sendConnectCommand(command: String, trackId: String?, positionMs: Long) =
+        connectTransport.sendCommand(command, trackId, positionMs)
+    override fun stopConnect() = connectTransport.stop()
+    override fun isConnectPaired(): Boolean = connectTransport.isPaired()
+
+    override fun lyricsFor(track: MusicTrack): String? {
+        val audio = File(track.location)
+        val sidecar = File(audio.parentFile, audio.nameWithoutExtension + ".lrc")
+        return runCatching { if (sidecar.isFile) sidecar.readText(Charsets.UTF_8) else null }.getOrNull()
     }
 
     override fun supportsEqualizer(): Boolean = true
     override fun isEqualizerEnabled(): Boolean = equalizerEnabled
-    override fun setEqualizerEnabled(enabled: Boolean) { equalizerEnabled = enabled }
+    override fun setEqualizerEnabled(enabled: Boolean) {
+        equalizerEnabled = enabled
+        preferences.putBoolean("equalizerEnabled", enabled)
+    }
     override fun equalizerBandsDb(): List<Float> = equalizer.gainsDb()
-    override fun setEqualizerBand(index: Int, gainDb: Float) { equalizer.setGain(index, gainDb) }
+    override fun setEqualizerBand(index: Int, gainDb: Float) {
+        equalizer.setGain(index, gainDb)
+        preferences.put("equalizerGains", equalizer.gainsDb().joinToString(","))
+    }
     override fun supportsVisualizer(): Boolean = true
     override fun visualizerLevels(): List<Float> = visualizer
 
-    override fun release() = stopAudio()
+    override fun release() {
+        stopConnect()
+        stopAudio()
+    }
 
     companion object {
         private val rootPreferences = Preferences.userNodeForPackage(DesktopMusicPlatform::class.java)
         private val selectedRoots = java.util.Collections.synchronizedSet(
-            rootPreferences.get("selectedMusicRoots", "")
+            rootPreferences.getLargeValue("selectedMusicRoots")
                 .split('\n')
                 .filter { it.isNotBlank() }
                 .mapNotNull { raw -> runCatching { Path.of(raw) }.getOrNull() }
@@ -281,7 +373,7 @@ private class DesktopMusicPlatform : MusicPlatform {
         )
 
         private fun persistSelectedRoots() {
-            rootPreferences.put("selectedMusicRoots", selectedRoots.joinToString("\n") { it.toString() })
+            rootPreferences.putLargeValue("selectedMusicRoots", selectedRoots.joinToString("\n") { it.toString() })
         }
     }
 }

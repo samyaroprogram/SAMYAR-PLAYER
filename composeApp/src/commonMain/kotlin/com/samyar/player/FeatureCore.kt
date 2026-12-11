@@ -151,3 +151,46 @@ data class PlayerPreferences(
     val gaplessPlayback: Boolean = true,
     val normalizeVolume: Boolean = false
 )
+
+/** Small delimiter-safe codec shared by Android SharedPreferences and desktop Preferences. */
+object LocalDataCodec {
+    fun encode(value: String): String = value.encodeToByteArray().joinToString("") {
+        (it.toInt() and 0xff).toString(16).padStart(2, '0')
+    }
+
+    fun decode(value: String): String? {
+        if (value.length % 2 != 0 || value.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
+        return runCatching {
+            value.chunked(2).map { it.toInt(16).toByte() }.toByteArray().decodeToString(throwOnInvalidSequence = true)
+        }.getOrNull()
+    }
+
+    fun encodePlaylists(items: List<MusicPlaylist>): String = items.joinToString("\n") { item ->
+        listOf(encode(item.id), encode(item.name), item.createdAtEpochMs, item.updatedAtEpochMs,
+            item.trackIds.joinToString(",") { encode(it) }).joinToString("|")
+    }
+
+    fun decodePlaylists(source: String): List<MusicPlaylist> = source.lineSequence().mapNotNull { line ->
+        val parts = line.split('|')
+        if (parts.size != 5) return@mapNotNull null
+        val id = decode(parts[0]) ?: return@mapNotNull null
+        val name = decode(parts[1]) ?: return@mapNotNull null
+        val created = parts[2].toLongOrNull() ?: return@mapNotNull null
+        val updated = parts[3].toLongOrNull() ?: return@mapNotNull null
+        val tracks = parts[4].split(',').filter { it.isNotEmpty() }.mapNotNull(::decode)
+        MusicPlaylist(id, name, tracks, created, updated)
+    }.toList()
+
+    fun encodeRecords(items: List<PlayRecord>): String = items.takeLast(1000).joinToString("\n") {
+        "${encode(it.trackId)}|${it.playedAtEpochMs}|${it.listenedMs.coerceAtLeast(0L)}"
+    }
+
+    fun decodeRecords(source: String): List<PlayRecord> = source.lineSequence().mapNotNull { line ->
+        val parts = line.split('|')
+        if (parts.size != 3) return@mapNotNull null
+        val id = decode(parts[0]) ?: return@mapNotNull null
+        val at = parts[1].toLongOrNull() ?: return@mapNotNull null
+        val listened = parts[2].toLongOrNull()?.coerceAtLeast(0L) ?: return@mapNotNull null
+        PlayRecord(id, at, listened)
+    }.toList().takeLast(1000)
+}

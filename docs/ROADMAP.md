@@ -6,36 +6,39 @@ All items below are in the requested product scope. A checked box means the feat
 - [x] Kotlin Multiplatform project, shared player contract, Windows and Android platform adapters
 - [x] Real local library scan and playback integrations (Windows build verified; Android build/device test pending)
 - [x] Android automatic MediaStore rescan on launch and on indexed audio changes (fresh CI/device verification pending)
-- [x] Desktop shuffle, repeat modes, favorites, 5-band PCM equalizer and PCM visualizer (manual audio QA pending)
+- [x] Desktop shuffle/repeat modes and preferences, favorites, 5-band PCM equalizer and PCM visualizer (manual audio QA pending)
+- [x] Android shuffle/repeat modes and preferences; native Equalizer bridge added (real-device support/audio QA pending)
 - [ ] Complete metadata tags and embedded album-art reading on both platforms
 - [ ] More codecs: FLAC, OGG, M4A/AAC, ALAC where a maintained decoder is available
 - [ ] Smart search, filters, sorting, albums, artists, folders and recently added views
-- [ ] Editable playlists: create, rename, delete, reorder, duplicate and persistent queue
+- [x] Persistent editable queue: restore order, add all library tracks, remove, reorder and clear
+- [x] Playlist create, rename, delete, duplicate, play, add/remove current track and reorder tracks
 - [x] Local favorites persistence on both platforms
 - [x] Persist selected Windows music folders between launches
 
 ## Lyrics and listening experience
 - [x] Shared timestamped LRC parser and active-line lookup foundation
-- [ ] Lyrics screen, sidecar `.lrc` discovery and synchronized highlighting
-- [ ] Android platform-supported equalizer and playback-data visualizer
-- [ ] EQ presets and save/restore custom presets
+- [ ] Lyrics screen, sidecar `.lrc` discovery and synchronized highlighting (implemented in source; Android/Windows file acceptance still pending)
+- [ ] Android platform-supported equalizer and playback-data visualizer (native audio-session Equalizer bridge added; real-device support/quality pending)
+- [x] EQ presets and save/restore custom gains on both platform adapters
 - [ ] Crossfade and gapless playback where the platform engine supports them
 - [ ] Sleep timer with stop-at-end-of-track option
-- [ ] Listening history, play counts, listening-time statistics and top tracks/artists
+- [ ] Listening history, play-session counts, listening-time statistics and top tracks (wired with a 10-second threshold; persistence/background acceptance pending)
 - [ ] Explainable offline recommendations based on favorites, play counts and recency
 - [ ] Theme selection and persistent appearance settings
 
 ## SAMYAR Connect — local network only
-- [x] Shared playback-sync message model plus per-session input validation and replay-sequence guard (unit tested; not network authentication or transport)
-- [ ] Explicit pairing with confirmation on both devices and short-lived pairing codes/QR
-- [ ] Windows and Android can each act as host or listener
-- [ ] Synchronized play, pause, track changes and seek with drift correction
-- [ ] Remote-control mode for controlling another paired device
+- [x] Shared playback-sync model and validation/replay guard (unit tested)
+- [x] Explicit pairing confirmation on both devices using a six-digit short-authentication string derived from ephemeral P-256 ECDH
+- [x] Windows and Android can each act as host or client on a private IPv4 subnet (manual IP entry; no discovery yet)
+- [ ] Full state synchronization and drift correction (current implementation sends remote playback commands only)
+- [x] Remote-control mode for play, pause, seek, next and previous on the paired device's current queue
 - [ ] LAN-only audio file transfer with explicit per-transfer approval
 - [ ] Shared queue and optional metadata/playlist/favorites sync
 - [ ] Connected-device list, revoke pairing, stop session and disconnect controls
-- [ ] Authenticated encrypted transport, replay protection, local-network boundary checks and security tests
-- [ ] Do not enable network sharing in release builds until the security and two-device tests pass
+- [x] Directional AES-GCM encryption + HMAC-SHA256 authentication, sequence/replay checks, bounded frames and private-subnet checks implemented in the transport
+- [ ] Two-device Android/Windows integration, firewall and security review tests; do not treat LAN transport as release-certified until these pass
+- [ ] mDNS/QR discovery, persistent peer list/revocation, shared queue/metadata sync and explicit audio transfer (not implemented)
 
 ## Platform polish
 - [ ] Windows compact mini-player / always-on-top mode
@@ -46,8 +49,8 @@ All items below are in the requested product scope. A checked box means the feat
 
 ## Build and release
 - [x] Windows x64 MSI/EXE packaging (build verified; real playback acceptance still pending)
-- [ ] Android debug APK build and install verification
-- [ ] Unit tests for LRC, recommendations, playlist operations and sync protocol
+- [ ] Android debug APK build and install verification for the current feature set
+- [x] Unit tests for LRC parsing, playlist/history codecs, listening stats and sync guard
 - [ ] LAN integration tests across Windows/Android devices
 - [ ] Accessibility, error-state, permission and offline acceptance tests
 - [ ] Final source archive and release notes

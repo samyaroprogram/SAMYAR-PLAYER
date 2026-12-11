@@ -1,6 +1,6 @@
 # SAMYAR PLAYER — Local Build Report
 
-**Report date:** 2026-12-11  
+**Report date:** 2026-12-12
 **Workspace:** `C:\Users\Asus\Downloads\_audit_SAMYAR_PLAYER\SAMYAR-PLAYER`  
 **JDK:** Microsoft OpenJDK 21.0.13  
 **Gradle:** 8.13 (project wrapper)
@@ -51,13 +51,13 @@ The installer tasks completed successfully and wrote both files. This confirms p
 
 ## Not implemented yet
 
-- Persistent database and migrations.
-- Favorites and editable/persistent playlists.
-- Listening history, play counts, statistics, and offline recommendations.
-- LRC lyrics and synchronized lyrics view.
-- Android audio-effects equalizer/visualizer integration; desktop DSP is implemented, Android controls remain correctly unavailable until a real Android audio-effects implementation is added.
-- Shuffle/repeat settings and persistent queue behavior.
-- Optional local Wi-Fi sync.
+- SQLDelight/SQLite schema, migrations, backup/restore and repository-level database tests (current local persistence uses platform preferences).
+- Duplicate/import/export/merge playlist workflows and adding arbitrary non-current tracks directly into an existing playlist.
+- Recently played/top artists and configurable-period statistics; current history records sessions after a 10-second listening threshold.
+- Full metadata/tag/artwork support and additional codecs beyond the currently documented Windows decoder set.
+- Crossfade, gapless playback, sleep timer, persistent shuffle/repeat settings and smart filters.
+- SAMYAR Connect mDNS/QR discovery, persistent peer list/revocation, shared library/queue/playlist synchronization, drift-corrected state snapshots and audio-file transfer.
+- Two-device Android/Windows LAN security, firewall and end-to-end acceptance tests.
 
 ## 2026-12-11 — expanded feature scope
 
@@ -108,4 +108,19 @@ This working copy is an implementation preview, not a completed/release-certifie
 - Verified locally after the desktop folder persistence change: `:composeApp:desktopTest :composeApp:compileKotlinDesktop` PASS; `:composeApp:packageMsi :composeApp:packageExe` PASS.
 - Latest local Windows installers copied to `C:\Users\Asus\Downloads\SAMYARPLAYER-0.1.0-406ad61.msi` (61,669,109 bytes) and `C:\Users\Asus\Downloads\SAMYARPLAYER-0.1.0-406ad61.exe` (62,337,536 bytes).
 - The latest commit's CI run is `https://github.com/samyaroprogram/player-samyar/actions/runs/48871372934`; Android is green, Windows packaging was still running when this report was updated.
-- Remaining major scope: editable/persistent playlists and queue, play history/statistics, lyrics UI/sidecar loading, Android audio effects, and real secure SAMYAR Connect pairing/transport. No claim is made that these are shipped.
+- At the time of this earlier report, the remaining scope included playlists/queue, history, lyrics, Android effects and LAN pairing. The later implementation pass and its still-open acceptance items are recorded in the dated section below.
+
+## 2026-12-12 — core feature implementation pass
+
+- Added `LocalDataCodec` and common tests for UTF-8-safe playlist/history persistence, LRC parsing/active-line selection and listening-stat aggregation.
+- Added platform persistence APIs for playlists, queue IDs and listening history. Android uses `SharedPreferences`; Windows uses `java.util.prefs` with chunked values to stay below the Preferences per-value size limit. Existing Windows favorite IDs and selected music roots also use chunked persistence.
+- Added shared Playlists, Queue, Listening Stats and Lyrics pages. Playlists support create, inline rename, duplicate, delete, play, add/remove the current track and reorder tracks. Queue supports restore, add all library, remove, reorder and clear.
+- Added playback history tracking on Windows UI and Android `PlaybackService`, including background listening. Sessions are counted only after at least 10 seconds of audible playback.
+- Added same-folder `.lrc` lookup on Windows and Android MediaStore Files lookup, plus synchronized active-line highlighting in the shared Lyrics page. Android MediaStore access still needs device verification.
+- Added EQ presets and persisted custom gains/enabled state. Windows uses the existing 5-band PCM DSP. Android now attaches the native `android.media.audiofx.Equalizer` to ExoPlayer's audio session when that effect is available; actual device support and sound quality are not yet verified.
+- Implemented SAMYAR Connect remote-control transport in both Android and desktop source sets: one private IPv4 LAN peer, manual host IP, ephemeral P-256 ECDH, six-digit short-authentication-string comparison, confirmation on both devices, directional AES-GCM encryption keys, HMAC-SHA256 frame authentication, strict command allowlist, monotonic sequence/replay checks, 4 KiB frame cap, timeouts and same-subnet checks. UI exposes host/client, confirmation, disconnect and remote play/pause/seek/next/previous. It does not transfer audio or synchronize libraries/queues; no mDNS/QR discovery or persistent peer list is included.
+- Added Android `INTERNET` and `ACCESS_NETWORK_STATE` manifest permissions for the LAN transport, plus `MODIFY_AUDIO_SETTINGS` for the audio effect.
+- Latest local validation after the shared UI, persistence and platform changes: `:composeApp:desktopTest :composeApp:compileKotlinDesktop` PASS. `git diff --check` PASS. The only compiler warning observed is the existing deprecated `painterResource(String)` call in `desktopMain/Main.kt`.
+- Windows packaging after this feature pass: `:composeApp:packageMsi :composeApp:packageExe` PASS. Verified copied outputs: `C:\Users\Asus\Downloads\SAMYARPLAYER-0.1.0-FEATURES.msi` (61,820,663 bytes) and `C:\Users\Asus\Downloads\SAMYARPLAYER-0.1.0-FEATURES.exe` (62,489,088 bytes).
+- Android-specific compilation cannot run in this Windows workspace because no Android SDK path is configured. A new GitHub Actions run on the pushed commit is required to verify Android source/API compatibility and build the APK. No real phone or two-device LAN test has been performed.
+- The Connect transport encrypts/authenticates frames in source, but it has not received an independent security review or cross-platform integration test; do not treat it as release-certified.

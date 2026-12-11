@@ -29,6 +29,22 @@ interface MusicPlatform {
     fun setRepeatMode(mode: RepeatMode) {}
     fun favoriteTrackIds(): Set<String> = emptySet()
     fun setFavorite(track: MusicTrack, favorite: Boolean) {}
+    fun playlists(): List<MusicPlaylist> = emptyList()
+    fun savePlaylist(playlist: MusicPlaylist) {}
+    fun deletePlaylist(id: String) {}
+    fun queueTrackIds(): List<String> = emptyList()
+    fun setQueueTrackIds(trackIds: List<String>) {}
+    fun playHistory(): List<PlayRecord> = emptyList()
+    fun recordPlay(trackId: String, listenedMs: Long) {}
+    fun recordsHistoryInBackground(): Boolean = false
+    fun lyricsFor(track: MusicTrack): String? = null
+    fun nowEpochMs(): Long = 0L
+    fun startConnectHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {}
+    fun connectToHost(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {}
+    fun confirmConnectPairing(confirmed: Boolean) {}
+    fun sendConnectCommand(command: String, trackId: String? = null, positionMs: Long = 0L) {}
+    fun stopConnect() {}
+    fun isConnectPaired(): Boolean = false
     fun currentTrack(): MusicTrack?
     fun isPlaying(): Boolean
     fun positionMs(): Long

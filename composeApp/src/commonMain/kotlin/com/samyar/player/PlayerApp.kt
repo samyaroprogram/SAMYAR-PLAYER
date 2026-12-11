@@ -62,9 +62,34 @@ private val Cyan = Color(0xFF51D7F5)
 private val TextMuted = Color(0xFF8995AC)
 private val Border = Color(0xFF252E42)
 
+private class PlaybackHistoryTracker {
+    private var trackId: String? = null
+    private var listenedMs = 0L
+
+    fun sample(platform: MusicPlatform, activeTrackId: String?, playing: Boolean): Boolean {
+        var saved = false
+        if (trackId != activeTrackId) {
+            flush(platform)
+            trackId = activeTrackId
+            listenedMs = 0L
+            saved = true
+        }
+        if (activeTrackId != null && playing) listenedMs += 300L
+        return saved
+    }
+
+    fun flush(platform: MusicPlatform) {
+        val id = trackId
+        // Ignore accidental taps/very short previews; count a session after 10 seconds.
+        if (id != null && listenedMs >= 10_000L) platform.recordPlay(id, listenedMs)
+        listenedMs = 0L
+    }
+}
+
 private enum class PlayerPage(val title: String, val icon: String) {
     Home("Home", "⌂"), Library("Library", "▤"), Favorites("Favorites", "♥"), Search("Search", "⌕"),
-    Queue("Queue", "≡"), NowPlaying("Now Playing", "♫"), More("More", "•••"),
+    Queue("Queue", "≡"), Playlists("Playlists", "▦"), Stats("Listening stats", "◷"), Lyrics("Lyrics", "♪"),
+    NowPlaying("Now Playing", "♫"), Connect("SAMYAR Connect", "⌁"), More("More", "•••"),
     Equalizer("Equalizer", "▥"), Settings("Settings", "⚙")
 }
 
@@ -72,6 +97,12 @@ private enum class PlayerPage(val title: String, val icon: String) {
 fun PlayerApp(platform: MusicPlatform) {
     var page by remember { mutableStateOf(PlayerPage.Home) }
     var tracks by remember { mutableStateOf(emptyList<MusicTrack>()) }
+    var queueIds by remember { mutableStateOf(platform.queueTrackIds()) }
+    var playlists by remember { mutableStateOf(platform.playlists()) }
+    var history by remember { mutableStateOf(platform.playHistory()) }
+    var connectStatus by remember { mutableStateOf("Not connected") }
+    var connectHost by remember { mutableStateOf("") }
+    var connectPaired by remember { mutableStateOf(platform.isConnectPaired()) }
     var current by remember { mutableStateOf<MusicTrack?>(null) }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableStateOf(0L) }
@@ -80,36 +111,77 @@ fun PlayerApp(platform: MusicPlatform) {
     var error by remember { mutableStateOf<String?>(null) }
     var scanning by remember { mutableStateOf(false) }
     var eqEnabled by remember { mutableStateOf(platform.isEqualizerEnabled()) }
+    var eqSupported by remember { mutableStateOf(platform.supportsEqualizer()) }
     var eqBands by remember { mutableStateOf(platform.equalizerBandsDb()) }
     var levels by remember { mutableStateOf(List(24) { 0f }) }
+    val historyTracker = remember(platform) { PlaybackHistoryTracker() }
 
     fun scan() {
         if (scanning) return
         scanning = true
         error = null
         platform.chooseMusicFolder(
-            onResult = { found -> tracks = found; scanning = false },
+            onResult = { found ->
+                tracks = found
+                val saved = platform.queueTrackIds().filter { id -> found.any { it.id == id } }
+                queueIds = if (saved.isEmpty()) found.map { it.id } else saved
+                if (saved.isEmpty()) platform.setQueueTrackIds(queueIds)
+                scanning = false
+            },
             onError = { message -> error = message; scanning = false }
         )
     }
 
+    fun handleRemoteCommand(command: String, trackId: String?, remotePosition: Long) {
+        when (command) {
+            "PLAY" -> {
+                val target = trackId?.let { id -> tracks.firstOrNull { it.id == id } }
+                if (target != null) platform.play(target) {} else if (!platform.isPlaying()) platform.togglePlayback()
+                if (remotePosition > 0L) platform.seekTo(remotePosition)
+            }
+            "PAUSE" -> if (platform.isPlaying()) platform.togglePlayback()
+            "SEEK" -> platform.seekTo(remotePosition)
+            "NEXT" -> platform.next()
+            "PREVIOUS" -> platform.previous()
+        }
+    }
+
     LaunchedEffect(platform) {
-        // Android's MediaStore is the persistent source of truth. Rebuild the in-memory
-        // list on every launch; newly downloaded audio is refreshed by the platform observer.
-        scan()
+        // Restore the library without reopening the desktop folder picker on every launch.
+        scanning = true
+        platform.scanLibrary(
+            onResult = { found ->
+                tracks = found
+                val saved = platform.queueTrackIds().filter { id -> found.any { it.id == id } }
+                queueIds = if (saved.isEmpty()) found.map { it.id } else saved
+                if (saved.isEmpty()) platform.setQueueTrackIds(queueIds)
+                scanning = false
+            },
+            onError = { message -> error = message; scanning = false }
+        )
         while (true) {
-            current = platform.currentTrack()
+            val active = platform.currentTrack()
+            if (!platform.recordsHistoryInBackground() && historyTracker.sample(platform, active?.id, active != null && platform.isPlaying())) {
+                history = platform.playHistory()
+            }
+            current = active
             playing = platform.isPlaying()
             position = platform.positionMs()
             duration = platform.durationMs()
             eqEnabled = platform.isEqualizerEnabled()
-            if (platform.supportsEqualizer()) eqBands = platform.equalizerBandsDb()
+            eqSupported = platform.supportsEqualizer()
+            if (eqSupported) eqBands = platform.equalizerBandsDb()
             if (platform.supportsVisualizer()) levels = platform.visualizerLevels()
+            connectPaired = platform.isConnectPaired()
             delay(300)
         }
     }
+    LaunchedEffect(page) {
+        if (page == PlayerPage.Stats) history = platform.playHistory()
+        if (page == PlayerPage.Playlists) playlists = platform.playlists()
+    }
     DisposableEffect(platform) {
-        onDispose { platform.release() }
+        onDispose { historyTracker.flush(platform); platform.release() }
     }
 
     MaterialTheme(colorScheme = darkColorScheme(
@@ -127,11 +199,26 @@ fun PlayerApp(platform: MusicPlatform) {
                             PlayerContent(
                                 page, tracks, current, playing, position, duration, search,
                                 { search = it }, { page = it },
-                                { track -> error = null; platform.play(track) { error = it }; page = PlayerPage.NowPlaying },
+                                { track ->
+                                    error = null
+                                    if (track.id !in queueIds) { queueIds = listOf(track.id) + queueIds; platform.setQueueTrackIds(queueIds) }
+                                    platform.play(track) { error = it }
+                                    page = PlayerPage.NowPlaying
+                                },
                                 ::scan, scanning, error, platform, eqEnabled, eqBands, levels,
                                 { enabled -> platform.setEqualizerEnabled(enabled); eqEnabled = enabled },
                                 { index, value -> platform.setEqualizerBand(index, value); eqBands = platform.equalizerBandsDb() },
-                                mobile = false
+                                mobile = false, eqSupported = eqSupported, queueIds = queueIds, playlists = playlists, history = history,
+                                onQueueChange = { queueIds = it; platform.setQueueTrackIds(it) },
+                                onPlaylistsChange = { playlists = platform.playlists() },
+                                onHistoryRefresh = { history = platform.playHistory() },
+                                connectStatus = connectStatus, connectHost = connectHost, connectPaired = connectPaired,
+                                onConnectHostChange = { connectHost = it },
+                                onConnectHost = { platform.startConnectHost({ connectStatus = it }, ::handleRemoteCommand) },
+                                onConnectToHost = { platform.connectToHost(connectHost.trim(), { connectStatus = it }, ::handleRemoteCommand) },
+                                onConnectConfirm = { platform.confirmConnectPairing(true) },
+                                onConnectStop = { platform.stopConnect(); connectStatus = "Disconnected" },
+                                onConnectSend = { command, pos -> platform.sendConnectCommand(command, null, pos) }
                             )
                             DesktopMiniPlayer(current, playing, position, duration, { page = PlayerPage.NowPlaying }, platform)
                         }
@@ -142,11 +229,26 @@ fun PlayerApp(platform: MusicPlatform) {
                         PlayerContent(
                             page, tracks, current, playing, position, duration, search,
                             { search = it }, { page = it },
-                            { track -> error = null; platform.play(track) { error = it }; page = PlayerPage.NowPlaying },
+                            { track ->
+                                error = null
+                                if (track.id !in queueIds) { queueIds = listOf(track.id) + queueIds; platform.setQueueTrackIds(queueIds) }
+                                platform.play(track) { error = it }
+                                page = PlayerPage.NowPlaying
+                            },
                             ::scan, scanning, error, platform, eqEnabled, eqBands, levels,
                             { enabled -> platform.setEqualizerEnabled(enabled); eqEnabled = enabled },
                             { index, value -> platform.setEqualizerBand(index, value); eqBands = platform.equalizerBandsDb() },
-                            mobile = true
+                            mobile = true, eqSupported = eqSupported, queueIds = queueIds, playlists = playlists, history = history,
+                            onQueueChange = { queueIds = it; platform.setQueueTrackIds(it) },
+                            onPlaylistsChange = { playlists = platform.playlists() },
+                            onHistoryRefresh = { history = platform.playHistory() },
+                            connectStatus = connectStatus, connectHost = connectHost, connectPaired = connectPaired,
+                            onConnectHostChange = { connectHost = it },
+                            onConnectHost = { platform.startConnectHost({ connectStatus = it }, ::handleRemoteCommand) },
+                            onConnectToHost = { platform.connectToHost(connectHost.trim(), { connectStatus = it }, ::handleRemoteCommand) },
+                            onConnectConfirm = { platform.confirmConnectPairing(true) },
+                            onConnectStop = { platform.stopConnect(); connectStatus = "Disconnected" },
+                            onConnectSend = { command, pos -> platform.sendConnectCommand(command, null, pos) }
                         )
                         MobileMiniPlayer(current, playing, position, duration, { page = PlayerPage.NowPlaying }, platform)
                         MobileNavigation(page, { page = it })
@@ -164,7 +266,7 @@ private fun SidebarNavigation(page: PlayerPage, navigate: (PlayerPage) -> Unit, 
         Spacer(Modifier.height(42.dp))
         Eyebrow("WORKSPACE")
         Spacer(Modifier.height(12.dp))
-        listOf(PlayerPage.Home, PlayerPage.Library, PlayerPage.Favorites, PlayerPage.Search, PlayerPage.Queue).forEach {
+        listOf(PlayerPage.Home, PlayerPage.Library, PlayerPage.Favorites, PlayerPage.Search, PlayerPage.Queue, PlayerPage.Playlists, PlayerPage.Stats, PlayerPage.Lyrics, PlayerPage.Connect).forEach {
             NavigationItem(it, page == it) { navigate(it) }
         }
         Spacer(Modifier.height(30.dp))
@@ -249,19 +351,34 @@ private fun PlayerContent(
     navigate: (PlayerPage) -> Unit, onPlay: (MusicTrack) -> Unit, onScan: () -> Unit,
     scanning: Boolean, error: String?, platform: MusicPlatform, eqEnabled: Boolean,
     eqBands: List<Float>, levels: List<Float>, onEqEnabled: (Boolean) -> Unit,
-    onEqBand: (Int, Float) -> Unit, mobile: Boolean
+    onEqBand: (Int, Float) -> Unit, mobile: Boolean, eqSupported: Boolean,
+    queueIds: List<String>, playlists: List<MusicPlaylist>, history: List<PlayRecord>,
+    onQueueChange: (List<String>) -> Unit, onPlaylistsChange: () -> Unit, onHistoryRefresh: () -> Unit,
+    connectStatus: String, connectHost: String, connectPaired: Boolean,
+    onConnectHostChange: (String) -> Unit, onConnectHost: () -> Unit, onConnectToHost: () -> Unit,
+    onConnectConfirm: () -> Unit, onConnectStop: () -> Unit, onConnectSend: (String, Long) -> Unit
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = if (mobile) 16.dp else 28.dp, vertical = if (mobile) 8.dp else 12.dp)) {
         when (page) {
             PlayerPage.Home -> HomePage(tracks, current, playing, levels, onScan, scanning, onPlay, navigate, mobile)
-            PlayerPage.Library -> LibraryPage(tracks, current, onScan, scanning, onPlay, mobile)
+            PlayerPage.Library -> LibraryPage(tracks, current, onScan, scanning, onPlay, mobile) { track ->
+                if (track.id !in queueIds) onQueueChange(queueIds + track.id)
+            }
             PlayerPage.Favorites -> FavoritesPage(tracks, current, platform, onPlay, mobile)
-            PlayerPage.Search -> SearchPage(tracks, current, search, onSearch, onPlay, mobile)
-            PlayerPage.Queue -> QueuePage(tracks, current, onPlay, mobile)
-            PlayerPage.NowPlaying -> NowPlayingPage(current, playing, position, duration, levels, platform, mobile) { navigate(PlayerPage.Equalizer) }
-            PlayerPage.Equalizer -> EqualizerPage(platform.supportsEqualizer(), eqEnabled, eqBands, levels, onEqEnabled, onEqBand)
-            PlayerPage.Settings -> SettingsPage(platform.supportsEqualizer(), platform.supportsVisualizer(), mobile)
-            PlayerPage.More -> MorePage(navigate, platform.supportsEqualizer(), platform.supportsVisualizer())
+            PlayerPage.Search -> SearchPage(tracks, current, search, onSearch, onPlay, mobile) { track ->
+                if (track.id !in queueIds) onQueueChange(queueIds + track.id)
+            }
+            PlayerPage.Queue -> QueuePage(queueIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }, tracks, current, onPlay, mobile, onQueueChange)
+            PlayerPage.Playlists -> PlaylistsPage(playlists, tracks, current, platform, onPlay, onQueueChange, onPlaylistsChange, mobile)
+            PlayerPage.Stats -> StatsPage(history, tracks, onHistoryRefresh)
+            PlayerPage.Lyrics -> LyricsPage(current, position, platform)
+            PlayerPage.Connect -> ConnectPage(connectStatus, connectHost, connectPaired, position,
+                onConnectHostChange, onConnectHost, onConnectToHost, onConnectConfirm, onConnectStop, onConnectSend)
+            PlayerPage.NowPlaying -> NowPlayingPage(current, playing, position, duration, levels, platform, mobile,
+                onOpenEqualizer = { navigate(PlayerPage.Equalizer) }, onOpenLyrics = { navigate(PlayerPage.Lyrics) })
+            PlayerPage.Equalizer -> EqualizerPage(eqSupported, eqEnabled, eqBands, levels, onEqEnabled, onEqBand)
+            PlayerPage.Settings -> SettingsPage(eqSupported, platform.supportsVisualizer(), mobile)
+            PlayerPage.More -> MorePage(navigate, eqSupported, platform.supportsVisualizer())
         }
         if (error != null) {
             Spacer(Modifier.height(10.dp))
@@ -350,7 +467,7 @@ private fun HomePage(
 }
 
 @Composable
-private fun LibraryPage(tracks: List<MusicTrack>, current: MusicTrack?, onScan: () -> Unit, scanning: Boolean, onPlay: (MusicTrack) -> Unit, mobile: Boolean) {
+private fun LibraryPage(tracks: List<MusicTrack>, current: MusicTrack?, onScan: () -> Unit, scanning: Boolean, onPlay: (MusicTrack) -> Unit, mobile: Boolean, onQueueAdd: (MusicTrack) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -372,13 +489,18 @@ private fun LibraryPage(tracks: List<MusicTrack>, current: MusicTrack?, onScan: 
         }
         if (tracks.isEmpty()) EmptyLibraryCard(onScan, scanning, mobile)
         else LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            itemsIndexed(tracks, key = { _, track -> track.id }) { index, track -> TrackRow(index + 1, track, current?.id == track.id, onPlay, compact = mobile) }
+            itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { TrackRow(index + 1, track, current?.id == track.id, onPlay, compact = mobile) }
+                    Text("+", color = Cyan, fontSize = 19.sp, modifier = Modifier.clickable { onQueueAdd(track) }.padding(9.dp))
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun SearchPage(tracks: List<MusicTrack>, current: MusicTrack?, search: String, onSearch: (String) -> Unit, onPlay: (MusicTrack) -> Unit, mobile: Boolean) {
+private fun SearchPage(tracks: List<MusicTrack>, current: MusicTrack?, search: String, onSearch: (String) -> Unit, onPlay: (MusicTrack) -> Unit, mobile: Boolean, onQueueAdd: (MusicTrack) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Text("Find your next favorite.", fontSize = 27.sp, fontWeight = FontWeight.Black)
         Text("Search titles, artists and albums in your local library.", color = TextMuted, fontSize = 11.sp)
@@ -390,18 +512,271 @@ private fun SearchPage(tracks: List<MusicTrack>, current: MusicTrack?, search: S
         Text("${filtered.size} RESULTS", color = TextMuted, fontSize = 9.sp, letterSpacing = 1.5.sp)
         Spacer(Modifier.height(8.dp))
         if (filtered.isEmpty()) Text(if (tracks.isEmpty()) "Import a music folder to search your library." else "No tracks match this search.", color = TextMuted, fontSize = 12.sp)
-        else LazyColumn(Modifier.weight(1f)) { itemsIndexed(filtered, key = { _, track -> track.id }) { index, track -> TrackRow(index + 1, track, current?.id == track.id, onPlay, compact = mobile) } }
+        else LazyColumn(Modifier.weight(1f)) {
+            itemsIndexed(filtered, key = { _, track -> track.id }) { index, track ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { TrackRow(index + 1, track, current?.id == track.id, onPlay, compact = mobile) }
+                    Text("+", color = Cyan, fontSize = 19.sp, modifier = Modifier.clickable { onQueueAdd(track) }.padding(9.dp))
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun QueuePage(tracks: List<MusicTrack>, current: MusicTrack?, onPlay: (MusicTrack) -> Unit, mobile: Boolean) {
+private fun QueuePage(tracks: List<MusicTrack>, library: List<MusicTrack>, current: MusicTrack?, onPlay: (MusicTrack) -> Unit, mobile: Boolean, onQueueChange: (List<String>) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Text("Up next", fontSize = 27.sp, fontWeight = FontWeight.Black)
-        Text("The current playback list from your indexed library.", color = TextMuted, fontSize = 11.sp)
+        Text("Edit the order of tracks in your persistent playback queue.", color = TextMuted, fontSize = 11.sp)
         Spacer(Modifier.height(16.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { onQueueChange(library.map { it.id }) }, colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("Add all library") }
+            Button(onClick = { onQueueChange(emptyList()) }, colors = ButtonDefaults.buttonColors(containerColor = PanelRaised)) { Text("Clear queue") }
+        }
+        Spacer(Modifier.height(10.dp))
         if (tracks.isEmpty()) Text("Your queue is empty. Add music from your library.", color = TextMuted, fontSize = 12.sp)
-        else LazyColumn(Modifier.weight(1f)) { itemsIndexed(tracks, key = { _, track -> track.id }) { index, track -> TrackRow(index + 1, track, current?.id == track.id, onPlay, compact = mobile) } }
+        else LazyColumn(Modifier.weight(1f)) {
+            itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { TrackRow(index + 1, track, current?.id == track.id, onPlay, compact = mobile) }
+                    Column {
+                        Text("↑", color = Cyan, modifier = Modifier.clickable {
+                            if (index > 0) onQueueChange(tracks.map { it.id }.toMutableList().apply { add(index - 1, removeAt(index)) })
+                        }.padding(horizontal = 10.dp, vertical = 3.dp))
+                        Text("↓", color = Cyan, modifier = Modifier.clickable {
+                            if (index < tracks.lastIndex) onQueueChange(tracks.map { it.id }.toMutableList().apply { add(index + 1, removeAt(index)) })
+                        }.padding(horizontal = 10.dp, vertical = 3.dp))
+                    }
+                    Text("×", color = Color(0xFFFF829D), fontSize = 18.sp, modifier = Modifier.clickable {
+                        onQueueChange(tracks.filterIndexed { i, _ -> i != index }.map { it.id })
+                    }.padding(9.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistsPage(
+    playlists: List<MusicPlaylist>, tracks: List<MusicTrack>, current: MusicTrack?, platform: MusicPlatform,
+    onPlay: (MusicTrack) -> Unit, onQueueChange: (List<String>) -> Unit,
+    onRefresh: () -> Unit, mobile: Boolean
+) {
+    var name by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        Text("Your playlists", fontSize = 27.sp, fontWeight = FontWeight.Black)
+        Text("Create collections that stay saved on this device.", color = TextMuted, fontSize = 11.sp)
+        Spacer(Modifier.height(12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.weight(1f),
+                placeholder = { Text("Playlist name") }, singleLine = true)
+            Button(enabled = name.isNotBlank(), onClick = {
+                val now = platform.nowEpochMs()
+                platform.savePlaylist(MusicPlaylist("pl-${kotlin.random.Random.nextLong().toULong().toString(16)}", name.trim(), tracks.map { it.id }, now, now))
+                name = ""
+                onRefresh()
+            }, colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("Create") }
+        }
+        Spacer(Modifier.height(12.dp))
+        if (playlists.isEmpty()) Text("No playlists yet. Create one from your current library.", color = TextMuted, fontSize = 12.sp)
+        else LazyColumn(Modifier.weight(1f)) {
+            itemsIndexed(playlists, key = { _, item -> item.id }) { _, playlist ->
+                val items = playlist.trackIds.mapNotNull { id -> tracks.firstOrNull { it.id == id } }
+                var addQuery by remember(playlist.id) { mutableStateOf("") }
+                Column(Modifier.fillMaxWidth().padding(vertical = 5.dp).clip(RoundedCornerShape(15.dp)).background(Panel).padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            OutlinedTextField(value = playlist.name, onValueChange = { updatedName ->
+                                if (updatedName.length <= 60) {
+                                    platform.savePlaylist(playlist.copy(name = updatedName, updatedAtEpochMs = platform.nowEpochMs()))
+                                    onRefresh()
+                                }
+                            }, modifier = Modifier.fillMaxWidth(), singleLine = true, placeholder = { Text("Playlist name") })
+                            Text("${items.size} tracks", color = TextMuted, fontSize = 10.sp)
+                        }
+                        Button(enabled = items.isNotEmpty(), onClick = {
+                            onQueueChange(items.map { it.id })
+                            items.firstOrNull()?.let(onPlay)
+                        }, colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("Play") }
+                        Text("Copy", color = Cyan, fontSize = 10.sp, modifier = Modifier.clickable {
+                            val now = platform.nowEpochMs()
+                            platform.savePlaylist(playlist.copy(
+                                id = "pl-${kotlin.random.Random.nextLong().toULong().toString(16)}",
+                                name = "${playlist.name} Copy", createdAtEpochMs = now, updatedAtEpochMs = now
+                            ))
+                            onRefresh()
+                        }.padding(horizontal = 7.dp, vertical = 10.dp))
+                        if (current != null) {
+                            val containsCurrent = current.id in playlist.trackIds
+                            Text(if (containsCurrent) "− Current" else "+ Current", color = Cyan, fontSize = 10.sp,
+                                modifier = Modifier.clickable {
+                                    val ids = if (containsCurrent) playlist.trackIds - current.id else playlist.trackIds + current.id
+                                    platform.savePlaylist(playlist.copy(trackIds = ids, updatedAtEpochMs = platform.nowEpochMs()))
+                                    onRefresh()
+                                }.padding(horizontal = 8.dp, vertical = 10.dp))
+                        }
+                        Text("×", color = Color(0xFFFF829D), fontSize = 21.sp, modifier = Modifier.clickable {
+                            platform.deletePlaylist(playlist.id); onRefresh()
+                        }.padding(10.dp))
+                    }
+                    OutlinedTextField(value = addQuery, onValueChange = { addQuery = it }, modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Search library to add tracks") }, singleLine = true)
+                    if (addQuery.isNotBlank()) {
+                        tracks.filter { it.title.contains(addQuery, true) || it.artist.contains(addQuery, true) }
+                            .filterNot { it.id in playlist.trackIds }.take(5).forEach { candidate ->
+                                Row(Modifier.fillMaxWidth().clickable {
+                                    platform.savePlaylist(playlist.copy(trackIds = playlist.trackIds + candidate.id, updatedAtEpochMs = platform.nowEpochMs()))
+                                    addQuery = ""
+                                    onRefresh()
+                                }.padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${candidate.title} · ${candidate.artist}", color = TextMuted, fontSize = 10.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("+", color = Cyan, fontSize = 17.sp)
+                                }
+                            }
+                    }
+                    items.take(10).forEachIndexed { index, track ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${index + 1}. ${track.title}", color = TextMuted, fontSize = 10.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).clickable { onPlay(track) }.padding(vertical = 4.dp))
+                            Text("↑", color = Cyan, modifier = Modifier.clickable {
+                                if (index > 0) {
+                                    val ids = items.map { it.id }.toMutableList().apply { add(index - 1, removeAt(index)) }
+                                    platform.savePlaylist(playlist.copy(trackIds = ids, updatedAtEpochMs = platform.nowEpochMs())); onRefresh()
+                                }
+                            }.padding(horizontal = 6.dp))
+                            Text("↓", color = Cyan, modifier = Modifier.clickable {
+                                if (index < items.lastIndex) {
+                                    val ids = items.map { it.id }.toMutableList().apply { add(index + 1, removeAt(index)) }
+                                    platform.savePlaylist(playlist.copy(trackIds = ids, updatedAtEpochMs = platform.nowEpochMs())); onRefresh()
+                                }
+                            }.padding(horizontal = 6.dp))
+                            Text("×", color = Color(0xFFFF829D), modifier = Modifier.clickable {
+                                platform.savePlaylist(playlist.copy(trackIds = playlist.trackIds - track.id, updatedAtEpochMs = platform.nowEpochMs())); onRefresh()
+                            }.padding(horizontal = 6.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatsPage(history: List<PlayRecord>, tracks: List<MusicTrack>, onRefresh: () -> Unit) {
+    val stats = remember(history) { LocalMusicInsights.stats(history) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Listening insights", fontSize = 27.sp, fontWeight = FontWeight.Black)
+                Text("Your listening history is stored locally.", color = TextMuted, fontSize = 11.sp)
+            }
+            Text("↻ Refresh", color = Cyan, modifier = Modifier.clickable(onClick = onRefresh).padding(8.dp))
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatCard("PLAY SESSIONS", stats.totalPlays.toString(), "Recorded sessions", Modifier.weight(1f))
+            StatCard("LISTENING TIME", formatTime(stats.totalListeningMs), "Accumulated time", Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(18.dp))
+        Text("MOST PLAYED", color = Cyan, fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
+        val counts = remember(history) { history.groupingBy { it.trackId }.eachCount() }
+        val top = stats.mostPlayedTrackIds.take(10)
+        if (top.isEmpty()) Text("Play some music to build your listening history.", color = TextMuted, fontSize = 12.sp)
+        top.forEachIndexed { index, id ->
+            val track = tracks.firstOrNull { it.id == id }
+            if (track != null) Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${index + 1}.", color = Cyan, modifier = Modifier.width(28.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(track.title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(track.artist, color = TextMuted, fontSize = 10.sp)
+                }
+                Text("${counts[id] ?: 0} plays", color = TextMuted, fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsPage(track: MusicTrack?, position: Long, platform: MusicPlatform) {
+    val source = remember(track?.id, platform) { track?.let(platform::lyricsFor) }
+    val lines = remember(track?.id, source) { source?.let(LrcParser::parse).orEmpty() }
+    val active = LrcParser.activeLineIndex(lines, position)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Synchronized lyrics", fontSize = 25.sp, fontWeight = FontWeight.Black)
+        Text(track?.title ?: "No track selected", color = TextMuted, fontSize = 11.sp)
+        Spacer(Modifier.height(18.dp))
+        if (lines.isEmpty()) {
+            Text("No .lrc sidecar found", color = Cyan, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text("Place a UTF-8 .lrc file beside the audio file and use the same filename. Android can read it when MediaStore exposes that sidecar to the app.", color = TextMuted, fontSize = 11.sp)
+        } else {
+            lines.forEachIndexed { index, line ->
+                Text(line.text, color = if (index == active) Cyan else TextMuted,
+                    fontSize = if (index == active) 18.sp else 13.sp,
+                    fontWeight = if (index == active) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier.padding(vertical = 9.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectPage(
+    status: String, host: String, paired: Boolean, position: Long,
+    onHostChange: (String) -> Unit, onHost: () -> Unit, onConnect: () -> Unit,
+    onConfirm: () -> Unit, onStop: () -> Unit, onSend: (String, Long) -> Unit
+) {
+    val needsConfirmation = !paired && (status.contains("Pairing code") || status.contains("Peer confirmed"))
+    val busy = paired || status.startsWith("Hosting on") || status.startsWith("Connecting") ||
+        status.contains("Pairing code") || status.contains("waiting for") || status.contains("Peer confirmed")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Text("SAMYAR Connect", fontSize = 27.sp, fontWeight = FontWeight.Black)
+        Text("Secure remote playback control over your private Wi-Fi network.", color = TextMuted, fontSize = 11.sp)
+        Spacer(Modifier.height(16.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(17.dp)) {
+            Text("CONNECTION STATUS", color = Cyan, fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(8.dp))
+            Text(status, color = if (paired) Cyan else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(12.dp))
+            Text("Both devices must be on the same private Wi-Fi/LAN. Start hosting on one device, then enter its displayed IPv4 address on the other. Windows may ask you to allow SAMYAR PLAYER through the private-network firewall.", color = TextMuted, fontSize = 10.sp)
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                Button(onClick = onHost, enabled = !busy, modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("Host this device") }
+                Button(onClick = onStop, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = PanelRaised)) { Text("Disconnect") }
+            }
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(value = host, onValueChange = onHostChange, modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Host IPv4 address, e.g. 192.168.1.20") }, singleLine = true)
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onConnect, enabled = !busy && host.isNotBlank(), modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Ink)) { Text("Connect to host") }
+            if (needsConfirmation) {
+                Spacer(Modifier.height(14.dp))
+                Text("Compare the six-digit pairing code shown on both devices. Only confirm if they match.", color = Color(0xFFFFD18A), fontSize = 11.sp)
+                Button(onClick = onConfirm, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+                    Text("The codes match · Confirm pairing")
+                }
+            }
+        }
+        if (paired) {
+            Spacer(Modifier.height(16.dp))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(17.dp)) {
+                Text("REMOTE PLAYBACK", color = Cyan, fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
+                Text("Commands control the other device's current queue. Music files are not transferred.", color = TextMuted, fontSize = 10.sp)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onSend("PREVIOUS", 0L) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = PanelRaised)) { Text("Previous") }
+                    Button(onClick = { onSend("PLAY", 0L) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("Play") }
+                    Button(onClick = { onSend("PAUSE", 0L) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = PanelRaised)) { Text("Pause") }
+                    Button(onClick = { onSend("NEXT", 0L) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = PanelRaised)) { Text("Next") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("Send this device's playback position (${formatTime(position)})", color = TextMuted, fontSize = 10.sp,
+                    modifier = Modifier.clickable { onSend("SEEK", position) }.padding(vertical = 8.dp))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        SettingCard("SECURITY", "Ephemeral ECDH + HMAC", "A six-digit short-authentication string must match and be confirmed on both devices. Commands are authenticated, ordered and replay-checked. Only private IPv4 LAN peers are accepted.")
     }
 }
 
@@ -440,7 +815,7 @@ private fun FavoritesPage(tracks: List<MusicTrack>, current: MusicTrack?, platfo
 }
 
 @Composable
-private fun NowPlayingPage(track: MusicTrack?, playing: Boolean, position: Long, duration: Long, levels: List<Float>, platform: MusicPlatform, mobile: Boolean, onOpenEqualizer: () -> Unit) {
+private fun NowPlayingPage(track: MusicTrack?, playing: Boolean, position: Long, duration: Long, levels: List<Float>, platform: MusicPlatform, mobile: Boolean, onOpenEqualizer: () -> Unit, onOpenLyrics: () -> Unit) {
     var shuffle by remember(platform) { mutableStateOf(platform.isShuffleEnabled()) }
     var repeat by remember(platform) { mutableStateOf(platform.repeatMode()) }
     var favorite by remember(track?.id) { mutableStateOf(track?.let { it.id in platform.favoriteTrackIds() } ?: false) }
@@ -482,7 +857,17 @@ private fun NowPlayingPage(track: MusicTrack?, playing: Boolean, position: Long,
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Equalizer & audio", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text(if (platform.supportsEqualizer()) "Open audio controls" else "Equalizer unavailable on this device", color = TextMuted, fontSize = 10.sp)
+                    Text(if (platform.supportsEqualizer()) "Open device audio controls" else "Equalizer unavailable on this device", color = TextMuted, fontSize = 10.sp)
+                }
+                Text("›", color = Cyan, fontSize = 22.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Panel).clickable(onClick = onOpenLyrics).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("♪", color = Cyan, fontSize = 20.sp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Synchronized lyrics", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Open the matching .lrc file", color = TextMuted, fontSize = 10.sp)
                 }
                 Text("›", color = Cyan, fontSize = 22.sp)
             }
@@ -556,7 +941,17 @@ private fun NowPlayingPage(track: MusicTrack?, playing: Boolean, position: Long,
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Equalizer", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Text(if (platform.supportsEqualizer()) "Desktop DSP available" else "Not supported on this platform", color = TextMuted, fontSize = 9.sp)
+                    Text(if (platform.supportsEqualizer()) "Device audio controls available" else "Not supported on this platform", color = TextMuted, fontSize = 9.sp)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(PanelRaised)
+                .clickable(onClick = onOpenLyrics).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("♪", color = Cyan, fontSize = 18.sp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Synchronized lyrics", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("View timed LRC lines", color = TextMuted, fontSize = 9.sp)
                 }
             }
         }
@@ -596,6 +991,20 @@ private fun EqualizerPage(
                 Text("This platform does not expose a supported equalizer yet. The controls are disabled instead of showing sliders that do nothing.", color = TextMuted, fontSize = 12.sp)
             }
         } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                listOf(
+                    "Flat" to listOf(0f, 0f, 0f, 0f, 0f),
+                    "Bass" to listOf(6f, 4f, 0f, 0f, 0f),
+                    "Vocal" to listOf(-2f, 1f, 4f, 2f, -1f),
+                    "Treble" to listOf(-1f, 0f, 1f, 4f, 6f)
+                ).forEach { (name, preset) ->
+                    Text(name, color = Cyan, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(PanelRaised).clickable {
+                            preset.forEachIndexed { index, gain -> onBand(index, gain) }
+                        }.padding(horizontal = 10.dp, vertical = 9.dp))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Equalizer", fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -619,7 +1028,7 @@ private fun EqualizerPage(
                         }
                     }
                     Spacer(Modifier.height(5.dp))
-                    Text("The equalizer processes decoded PCM audio locally on Windows. No microphone or network access is used.", color = TextMuted, fontSize = 9.sp)
+                    Text("Audio is processed locally by this device's playback engine. No microphone capture is used.", color = TextMuted, fontSize = 9.sp)
                 }
             }
         }
@@ -635,7 +1044,7 @@ private fun SettingsPage(equalizer: Boolean, visualizer: Boolean, mobile: Boolea
         SettingCard("APPEARANCE", "Midnight Studio", "Deep charcoal surfaces with violet and electric-blue accents.")
         SettingCard("LIBRARY", "Local-first audio", if (mobile) "Your device audio library is refreshed automatically, including newly indexed downloads." else "Only folders you choose are scanned. Your music stays on this device.")
         SettingCard("AUDIO ENGINE", "Platform playback", "Audio decoding and output are handled by the platform engine.")
-        SettingCard("EQUALIZER", if (equalizer) "5-band DSP available" else "Not available", if (equalizer) "Software EQ is applied to decoded desktop PCM." else "No equalizer controls are exposed on this platform.")
+        SettingCard("EQUALIZER", if (equalizer) "5-band audio processing available" else "Not available", if (equalizer) "Gain settings are applied locally by the platform audio engine." else "No equalizer controls are exposed on this platform.")
         SettingCard("VISUALIZER", if (visualizer) "Live signal" else "Not available", "Uses playback samples only. No microphone capture.")
         SettingCard("PRIVACY", "Offline by design", "No account, tracking SDK, cloud library or hosted backend.")
     }
@@ -648,12 +1057,16 @@ private fun MorePage(navigate: (PlayerPage) -> Unit, equalizer: Boolean, visuali
         Text("All player tools and controls in one place.", color = TextMuted, fontSize = 11.sp)
         Spacer(Modifier.height(16.dp))
         MoreNavigationCard("≡", "Play queue", "See the tracks lined up next", PlayerPage.Queue, navigate)
+        MoreNavigationCard("▦", "Playlists", "Create and manage saved collections", PlayerPage.Playlists, navigate)
+        MoreNavigationCard("◷", "Listening stats", "Your local listening history and top tracks", PlayerPage.Stats, navigate)
+        MoreNavigationCard("♪", "Lyrics", "Synchronized LRC sidecar lyrics", PlayerPage.Lyrics, navigate)
+        MoreNavigationCard("⌁", "SAMYAR Connect", "Secure local-network remote controls", PlayerPage.Connect, navigate)
         MoreNavigationCard("♫", "Now playing", "Playback controls, shuffle and repeat", PlayerPage.NowPlaying, navigate)
         MoreNavigationCard("▥", "Equalizer", if (equalizer) "Audio controls available" else "Not supported by this Android audio engine", PlayerPage.Equalizer, navigate)
         MoreNavigationCard("⚙", "Settings", "Library, audio and privacy information", PlayerPage.Settings, navigate)
         Spacer(Modifier.height(10.dp))
         SettingCard("AUDIO VISUALIZER", if (visualizer) "Playback signal available" else "Not supported", "The visualizer uses playback data only. It never records from the microphone.")
-        SettingCard("SAMYAR CONNECT", "Coming in a later update", "Device pairing and local-network control are not enabled in this build.")
+        MoreNavigationCard("⌁", "SAMYAR Connect", "Pair devices and control playback over local Wi-Fi", PlayerPage.Connect, navigate)
     }
 }
 
@@ -749,7 +1162,7 @@ private fun MobileNavigation(page: PlayerPage, navigate: (PlayerPage) -> Unit) {
     val items = listOf(PlayerPage.Home, PlayerPage.Library, PlayerPage.Favorites, PlayerPage.Search, PlayerPage.More)
     Row(Modifier.fillMaxWidth().background(Sidebar).padding(horizontal = 4.dp, vertical = 5.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
         items.forEach { item ->
-            val selected = page == item || (item == PlayerPage.More && page in listOf(PlayerPage.Queue, PlayerPage.NowPlaying, PlayerPage.Equalizer, PlayerPage.Settings))
+            val selected = page == item || (item == PlayerPage.More && page in listOf(PlayerPage.Queue, PlayerPage.Playlists, PlayerPage.Stats, PlayerPage.Lyrics, PlayerPage.Connect, PlayerPage.NowPlaying, PlayerPage.Equalizer, PlayerPage.Settings))
             Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable { navigate(item) }.padding(vertical = 5.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(item.icon, color = if (selected) Cyan else TextMuted, fontSize = 18.sp, fontWeight = FontWeight.Bold)
