@@ -2,9 +2,9 @@ package com.samyar.player
 
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.AudioListener
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import android.media.audiofx.Equalizer
@@ -16,7 +16,7 @@ class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var equalizer: Equalizer? = null
-    private var audioListener: AudioListener? = null
+    private var analyticsListener: AnalyticsListener? = null
     private val historyHandler = Handler(Looper.getMainLooper())
     private var historyTrackId: String? = null
     private var listenedMs = 0L
@@ -44,11 +44,12 @@ class PlaybackService : MediaSessionService() {
         exoPlayer.setPlaybackParameters(PlaybackParameters(1f, 1f))
         player = exoPlayer
         activeService = this
-        val listener = object : AudioListener {
-            override fun onAudioSessionIdChanged(audioSessionId: Int) = attachEqualizer(audioSessionId)
+        val listener = object : AnalyticsListener {
+            override fun onAudioSessionIdChanged(eventTime: AnalyticsListener.EventTime, audioSessionId: Int) =
+                attachEqualizer(audioSessionId)
         }
-        audioListener = listener
-        exoPlayer.addAudioListener(listener)
+        analyticsListener = listener
+        exoPlayer.addAnalyticsListener(listener)
         attachEqualizer(exoPlayer.audioSessionId)
         exoPlayer.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -74,8 +75,8 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         historyHandler.removeCallbacks(historyTick)
         flushHistory()
-        audioListener?.let { listener -> player?.removeAudioListener(listener) }
-        audioListener = null
+        analyticsListener?.let { listener -> player?.removeAnalyticsListener(listener) }
+        analyticsListener = null
         runCatching { equalizer?.release() }
         equalizer = null
         if (activeService === this) activeService = null
