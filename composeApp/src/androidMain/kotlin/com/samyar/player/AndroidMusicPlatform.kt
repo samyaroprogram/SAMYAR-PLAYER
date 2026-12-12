@@ -18,6 +18,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 actual fun createMusicPlatform(context: Any?): MusicPlatform =
@@ -35,6 +36,10 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     private val mainHandler = Handler(Looper.getMainLooper())
     private val preferences = context.getSharedPreferences("samyar_player", Context.MODE_PRIVATE)
     private val connectTransport = LanConnectTransport()
+    // Keep socket writes off Android main and preserve the order of remote commands.
+    private val connectIoExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "SamyarConnectIO").apply { isDaemon = true }
+    }
     private val refreshFromMediaStore = Runnable { scanLibraryInternal() }
     private val sessionToken = SessionToken(context, ComponentName(context, PlaybackService::class.java))
     private val controllerFuture: ListenableFuture<MediaController> = MediaController.Builder(context, sessionToken).buildAsync()
@@ -299,9 +304,13 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
         })
     }
 
-    override fun confirmConnectPairing(confirmed: Boolean) = connectTransport.confirmPairing(confirmed)
-    override fun sendConnectCommand(command: String, trackId: String?, positionMs: Long) =
-        connectTransport.sendCommand(command, trackId, positionMs)
+    override fun confirmConnectPairing(confirmed: Boolean) {
+        connectIoExecutor.execute { connectTransport.confirmPairing(confirmed) }
+    }
+
+    override fun sendConnectCommand(command: String, trackId: String?, positionMs: Long) {
+        connectIoExecutor.execute { connectTransport.sendCommand(command, trackId, positionMs) }
+    }
     override fun stopConnect() = connectTransport.stop()
     override fun isConnectPaired(): Boolean = connectTransport.isPaired()
 

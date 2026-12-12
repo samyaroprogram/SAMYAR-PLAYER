@@ -44,8 +44,8 @@ android {
         applicationId = "com.samyar.player"
         minSdk = 31
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
     }
 
     compileOptions {
@@ -74,7 +74,7 @@ compose.desktop {
                 org.jetbrains.compose.desktop.application.dsl.TargetFormat.Exe
             )
             packageName = "SAMYARPLAYER"
-            packageVersion = "0.1.0"
+            packageVersion = "0.1.1"
             description = "Premium offline-first music player"
         }
     }
