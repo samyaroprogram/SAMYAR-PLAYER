@@ -137,3 +137,11 @@ This working copy is an implementation preview, not a completed/release-certifie
 - Verified Windows installers: `composeApp/build/compose/binaries/main/msi/SAMYARPLAYER-0.2.0.msi` (61,849,335 bytes) and `composeApp/build/compose/binaries/main/exe/SAMYARPLAYER-0.2.0.exe` (62,517,760 bytes).
 - Android build could not be run locally because this Windows workspace has no Android SDK installation or `ANDROID_HOME` / `sdk.dir`. GitHub Actions Android build is required to verify Android source compilation and produce the APK.
 - Not yet verified: transfer between the actual Android phone and Windows PC, real audio output on both devices, firewall behavior, file-format compatibility on the user's particular audio file, and measured sync drift. Do not describe this feature as device-tested until that acceptance test passes.
+
+
+## 2026-12-12 ? 0.2.0 CI and release verification
+
+- GitHub Actions tag run `48958965796` completed successfully for commit `2a0b2e736d56fcbfddf57a7e5c57552bbd085d14`: Android debug APK build/upload, Windows desktop tests, Windows MSI/EXE packaging/upload, and GitHub Release publication all passed.
+- Release: https://github.com/samyaroprogram/SAMYAR-PLAYER/releases/tag/v0.2.0
+- Published assets (verified from the release): `composeApp-debug.apk` (34,212,826 bytes), `SAMYARPLAYER-0.2.0.msi` (59,559,704 bytes), and `SAMYARPLAYER-0.2.0.exe` (60,196,352 bytes).
+- This confirms source compilation and packaging on both platforms. It does not replace the required manual test between the user's Android phone and Windows PC; sync accuracy, actual audio output, and firewall behavior remain unverified on those devices.

@@ -32,7 +32,7 @@ Current CI builds are available from the workflow page:
 - [Android APK artifact](https://github.com/samyaroprogram/SAMYAR-PLAYER/actions/workflows/build.yml)
 - [Windows MSI / EXE artifacts](https://github.com/samyaroprogram/SAMYAR-PLAYER/actions/workflows/build.yml)
 
-Open the latest successful run and download the artifact named `SAMYAR-PLAYER-Android-APK` or `SAMYAR-PLAYER-Windows`.
+Open the latest successful run and download the artifact named `SAMYAR-PLAYER-Android-APK` or `SAMYAR-PLAYER-Windows`. Stable 0.2.0 release downloads are available [here](https://github.com/samyaroprogram/SAMYAR-PLAYER/releases/tag/v0.2.0).
 
 > CI artifacts have limited retention and are not stable releases. Do not treat them as release-certified until real-device playback, Android UI, equalizer, and two-device LAN tests are complete.
 
@@ -57,7 +57,7 @@ Requirements: JDK 17+, Android SDK Platform 36 for Android builds, and Windows x
 - [Build report](BUILD_REPORT.md)
 
 ## Current status
-The 0.2.0 Windows desktop build and all eight desktop tests pass locally. The Android 0.2.0 APK still requires a CI build because this Windows workspace has no Android SDK configured. Some features require physical-device validation; see the Persian guide and build report for limitations. SAMYAR Connect can transfer one user-selected audio track (up to 50 MB) over its encrypted paired LAN session and keep playback positions synchronized; library/queue synchronization and real two-device acceptance testing remain outstanding.
+SAMYAR PLAYER 0.2.0 Android APK and Windows MSI/EXE builds all passed GitHub Actions; all eight desktop tests passed. Some features still require physical-device validation; see the Persian guide and build report for limitations. SAMYAR Connect can transfer one user-selected audio track (up to 50 MB) over its encrypted paired LAN session and keep playback positions synchronized; library/queue synchronization and real two-device acceptance testing remain outstanding.
 
 ## License
 See the repository license file.
