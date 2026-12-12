@@ -3,6 +3,7 @@ package com.samyar.player
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 import java.util.prefs.Preferences
 import javax.sound.sampled.AudioFormat
@@ -52,6 +53,10 @@ private class DesktopMusicPlatform : MusicPlatform {
     private val lock = Object()
     private val equalizer = PcmEqualizer()
     private val connectTransport = LanConnectTransport()
+    @Volatile private var connectHostRole = false
+    @Volatile private var sharedLocalTrackId: String? = null
+    @Volatile private var sharedRemoteTrackId: String? = null
+    @Volatile private var handlingRemoteCommand = false
     @Volatile private var equalizerEnabled = preferences.getBoolean("equalizerEnabled", true)
     @Volatile private var visualizer = List(24) { 0f }
 
@@ -125,6 +130,7 @@ private class DesktopMusicPlatform : MusicPlatform {
         if (queue.none { it.id == track.id }) queue = listOf(track) + queue
         index = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
         startTrack(track, 0L, onError)
+        broadcastPlayback("PLAY", track, 0L)
     }
 
     private fun startTrack(track: MusicTrack, startAtMs: Long, onError: (String) -> Unit, startPaused: Boolean = false) {
@@ -215,6 +221,7 @@ private class DesktopMusicPlatform : MusicPlatform {
     }
 
     override fun togglePlayback() {
+        val command = if (isPlaying()) "PAUSE" else "PLAY"
         synchronized(lock) {
             if (playing && !paused) {
                 paused = true
@@ -228,6 +235,7 @@ private class DesktopMusicPlatform : MusicPlatform {
                 selected?.let { startTrack(it, resumeAt, onError = {}) }
             }
         }
+        broadcastPlayback(command)
     }
 
     override fun next() {
@@ -238,6 +246,7 @@ private class DesktopMusicPlatform : MusicPlatform {
         } else (index + 1).mod(queue.size)
         index = nextIndex
         startTrack(queue[nextIndex], 0L, onError = {})
+        broadcastPlayback("NEXT")
     }
 
     private fun advanceAfterEnd() {
@@ -256,6 +265,7 @@ private class DesktopMusicPlatform : MusicPlatform {
         if (position > 3000L) { seekTo(0L); return }
         index = if (index <= 0) queue.lastIndex else index - 1
         startTrack(queue[index], 0L, onError = {})
+        broadcastPlayback("PREVIOUS")
     }
 
     override fun seekTo(positionMs: Long) {
@@ -264,6 +274,13 @@ private class DesktopMusicPlatform : MusicPlatform {
         if (playing || paused) {
             startTrack(track, target, {}, startPaused = paused)
         } else position = target
+        broadcastPlayback("SEEK", track, target)
+    }
+
+    private fun broadcastPlayback(command: String, track: MusicTrack? = currentTrack(), position: Long = positionMs()) {
+        if (handlingRemoteCommand || !connectTransport.isPaired() || track == null || !isConnectTrackShared(track)) return
+        val id = connectTrackId(track)
+        Thread({ connectTransport.sendCommand(command, id, position.coerceAtLeast(0L)) }, "samyar-connect-command").apply { isDaemon = true; start() }
     }
 
     override fun currentTrack(): MusicTrack? = selected
@@ -319,22 +336,100 @@ private class DesktopMusicPlatform : MusicPlatform {
 
     override fun nowEpochMs(): Long = System.currentTimeMillis()
 
-    override fun startConnectHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
+    override fun startConnectHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit, onSharedTrack: (MusicTrack) -> Unit) {
+        connectHostRole = true
+        sharedLocalTrackId = null
+        sharedRemoteTrackId = null
         connectTransport.startHost({ message -> SwingUtilities.invokeLater { onStatus(message) } }, { command, id, position ->
-            SwingUtilities.invokeLater { onCommand(command, id, position) }
+            SwingUtilities.invokeLater {
+                handlingRemoteCommand = true
+                try { onCommand(command, id, position) } finally { handlingRemoteCommand = false }
+            }
+        }, { payload ->
+            runCatching { importSharedAudio(payload) }.onSuccess { track ->
+                SwingUtilities.invokeLater {
+                    handlingRemoteCommand = true
+                    try {
+                        startTrack(track, payload.positionMs, {}, startPaused = !payload.playing)
+                        onSharedTrack(track)
+                    } finally { handlingRemoteCommand = false }
+                }
+            }.onFailure { failure -> SwingUtilities.invokeLater { onStatus("Audio share failed: ${failure.message ?: "unknown error"}") } }
         })
     }
 
-    override fun connectToHost(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
+    override fun connectToHost(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit, onSharedTrack: (MusicTrack) -> Unit) {
+        connectHostRole = false
+        sharedLocalTrackId = null
+        sharedRemoteTrackId = null
         connectTransport.connect(host, { message -> SwingUtilities.invokeLater { onStatus(message) } }, { command, id, position ->
-            SwingUtilities.invokeLater { onCommand(command, id, position) }
+            SwingUtilities.invokeLater {
+                handlingRemoteCommand = true
+                try { onCommand(command, id, position) } finally { handlingRemoteCommand = false }
+            }
+        }, { payload ->
+            runCatching { importSharedAudio(payload) }.onSuccess { track ->
+                SwingUtilities.invokeLater {
+                    handlingRemoteCommand = true
+                    try {
+                        startTrack(track, payload.positionMs, {}, startPaused = !payload.playing)
+                        onSharedTrack(track)
+                    } finally { handlingRemoteCommand = false }
+                }
+            }.onFailure { failure -> SwingUtilities.invokeLater { onStatus("Audio share failed: ${failure.message ?: "unknown error"}") } }
         })
     }
 
-    override fun confirmConnectPairing(confirmed: Boolean) = connectTransport.confirmPairing(confirmed)
-    override fun sendConnectCommand(command: String, trackId: String?, positionMs: Long) =
-        connectTransport.sendCommand(command, trackId, positionMs)
-    override fun stopConnect() = connectTransport.stop()
+    override fun shareConnectTrack(track: MusicTrack, onStatus: (String) -> Unit) {
+        Thread({
+            runCatching {
+                val file = File(track.location)
+                require(file.isFile && file.length() in 1..(50L * 1024L * 1024L)) { "Audio file is missing or exceeds the 50 MB sharing limit" }
+                val bytes = file.readBytes()
+                val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                sharedLocalTrackId = track.id
+                sharedRemoteTrackId = hash
+                connectTransport.sendSharedTrack(SharedAudioPayload(
+                    hash, track.title, track.artist, track.album, track.durationMs,
+                    track.format.substringAfterLast('/').substringBefore(';').take(12).filter { it.isLetterOrDigit() }.ifBlank { file.extension.uppercase() },
+                    positionMs(), isPlaying(), bytes
+                ))
+            }.onSuccess { SwingUtilities.invokeLater { onStatus("Audio sent to the paired device") } }
+                .onFailure { failure -> SwingUtilities.invokeLater { onStatus("Audio share failed: ${failure.message ?: "unknown error"}") } }
+        }, "samyar-connect-share").apply { isDaemon = true; start() }
+    }
+
+    private fun importSharedAudio(payload: SharedAudioPayload): MusicTrack {
+        val extension = payload.format.lowercase().take(12)
+        require(extension in supportedExtensions) { "Unsupported shared audio format: $extension" }
+        val directory = File(System.getProperty("user.home"), ".samyar-player/shared-audio")
+        check(directory.exists() || directory.mkdirs()) { "Cannot create shared audio folder" }
+        val file = File(directory, "${payload.id}.$extension")
+        file.writeBytes(payload.bytes)
+        val track = MusicTrack(payload.id, payload.title, payload.artist, payload.album, payload.durationMs,
+            file.absolutePath, extension.uppercase())
+        library = (library.filterNot { it.id == track.id } + track)
+        if (queue.none { it.id == track.id }) queue = queue + track
+        index = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        sharedLocalTrackId = null
+        sharedRemoteTrackId = track.id
+        return track
+    }
+
+    override fun connectTrackId(track: MusicTrack): String =
+        if (track.id == sharedLocalTrackId) sharedRemoteTrackId ?: track.id else track.id
+
+    override fun isConnectHost(): Boolean = connectHostRole
+    override fun isConnectTrackShared(track: MusicTrack): Boolean =
+        (track.id == sharedLocalTrackId && sharedRemoteTrackId != null) || track.id == sharedRemoteTrackId
+
+    override fun confirmConnectPairing(confirmed: Boolean) {
+        Thread({ connectTransport.confirmPairing(confirmed) }, "samyar-connect-pairing").apply { isDaemon = true; start() }
+    }
+    override fun sendConnectCommand(command: String, trackId: String?, positionMs: Long) {
+        Thread({ connectTransport.sendCommand(command, trackId, positionMs) }, "samyar-connect-command").apply { isDaemon = true; start() }
+    }
+    override fun stopConnect(): Unit { connectTransport.stop(); connectHostRole = false; sharedLocalTrackId = null; sharedRemoteTrackId = null }
     override fun isConnectPaired(): Boolean = connectTransport.isPaired()
 
     override fun lyricsFor(track: MusicTrack): String? {

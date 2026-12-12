@@ -13,6 +13,18 @@ data class MusicTrack(
 
 enum class RepeatMode { OFF, ALL, ONE }
 
+data class SharedAudioPayload(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+    val format: String,
+    val positionMs: Long,
+    val playing: Boolean,
+    val bytes: ByteArray
+)
+
 interface MusicPlatform {
     fun scanLibrary(onResult: (List<MusicTrack>) -> Unit, onError: (String) -> Unit)
     /** Re-run the last library scan, for example after an Android permission prompt. */
@@ -39,10 +51,14 @@ interface MusicPlatform {
     fun recordsHistoryInBackground(): Boolean = false
     fun lyricsFor(track: MusicTrack): String? = null
     fun nowEpochMs(): Long = 0L
-    fun startConnectHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {}
-    fun connectToHost(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {}
+    fun startConnectHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit, onSharedTrack: (MusicTrack) -> Unit = {}) {}
+    fun connectToHost(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit, onSharedTrack: (MusicTrack) -> Unit = {}) {}
     fun confirmConnectPairing(confirmed: Boolean) {}
     fun sendConnectCommand(command: String, trackId: String? = null, positionMs: Long = 0L) {}
+    fun shareConnectTrack(track: MusicTrack, onStatus: (String) -> Unit = {}) {}
+    fun connectTrackId(track: MusicTrack): String = track.id
+    fun isConnectHost(): Boolean = false
+    fun isConnectTrackShared(track: MusicTrack): Boolean = false
     fun stopConnect() {}
     fun isConnectPaired(): Boolean = false
     fun currentTrack(): MusicTrack?

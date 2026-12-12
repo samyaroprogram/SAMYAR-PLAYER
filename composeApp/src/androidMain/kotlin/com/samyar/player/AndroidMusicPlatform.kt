@@ -17,6 +17,9 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,6 +39,10 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     private val mainHandler = Handler(Looper.getMainLooper())
     private val preferences = context.getSharedPreferences("samyar_player", Context.MODE_PRIVATE)
     private val connectTransport = LanConnectTransport()
+    @Volatile private var connectHostRole = false
+    @Volatile private var sharedLocalTrackId: String? = null
+    @Volatile private var sharedRemoteTrackId: String? = null
+    @Volatile private var handlingRemoteCommand = false
     // Keep socket writes off Android main and preserve the order of remote commands.
     private val connectIoExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "SamyarConnectIO").apply { isDaemon = true }
@@ -167,15 +174,24 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
             active.prepare()
             active.play()
         }
+        broadcastPlayback("PLAY", track, 0L)
     }
 
     override fun togglePlayback() {
+        val command = if (isPlaying()) "PAUSE" else "PLAY"
         controller?.let { if (it.isPlaying) it.pause() else it.play() }
+        broadcastPlayback(command)
     }
 
-    override fun next() { controller?.seekToNextMediaItem() }
-    override fun previous() { controller?.seekToPreviousMediaItem() }
-    override fun seekTo(positionMs: Long) { controller?.seekTo(positionMs) }
+    override fun next() { controller?.seekToNextMediaItem(); broadcastPlayback("NEXT") }
+    override fun previous() { controller?.seekToPreviousMediaItem(); broadcastPlayback("PREVIOUS") }
+    override fun seekTo(positionMs: Long) { controller?.seekTo(positionMs); broadcastPlayback("SEEK", position = positionMs) }
+
+    private fun broadcastPlayback(command: String, track: MusicTrack? = currentTrack(), position: Long = positionMs()) {
+        if (handlingRemoteCommand || !connectTransport.isPaired() || track == null || !isConnectTrackShared(track)) return
+        val id = connectTrackId(track)
+        connectIoExecutor.execute { connectTransport.sendCommand(command, id, position.coerceAtLeast(0L)) }
+    }
 
     override fun isShuffleEnabled(): Boolean = controller?.shuffleModeEnabled ?: preferences.getBoolean("shuffle_enabled", false)
     override fun setShuffleEnabled(enabled: Boolean) {
@@ -292,17 +308,117 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
         PlaybackService.setEqualizerBand(index, gains[index])
     }
 
-    override fun startConnectHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
+    override fun startConnectHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit, onSharedTrack: (MusicTrack) -> Unit) {
+        connectHostRole = true
+        sharedLocalTrackId = null
+        sharedRemoteTrackId = null
         connectTransport.startHost({ message -> mainHandler.post { onStatus(message) } }, { command, id, position ->
-            mainHandler.post { onCommand(command, id, position) }
+            mainHandler.post {
+                handlingRemoteCommand = true
+                try { onCommand(command, id, position) } finally { handlingRemoteCommand = false }
+            }
+        }, { payload ->
+            runCatching { importSharedAudio(payload) }.onSuccess { track ->
+                mainHandler.post {
+                    handlingRemoteCommand = true
+                    try {
+                        play(track) {}
+                        seekTo(payload.positionMs)
+                        if (!payload.playing) controller?.pause()
+                        onSharedTrack(track)
+                    } finally { handlingRemoteCommand = false }
+                }
+            }.onFailure { failure -> mainHandler.post { onStatus("Audio share failed: ${failure.message ?: "unknown error"}") } }
         })
     }
 
-    override fun connectToHost(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
+    override fun connectToHost(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit, onSharedTrack: (MusicTrack) -> Unit) {
+        connectHostRole = false
+        sharedLocalTrackId = null
+        sharedRemoteTrackId = null
         connectTransport.connect(host, { message -> mainHandler.post { onStatus(message) } }, { command, id, position ->
-            mainHandler.post { onCommand(command, id, position) }
+            mainHandler.post {
+                handlingRemoteCommand = true
+                try { onCommand(command, id, position) } finally { handlingRemoteCommand = false }
+            }
+        }, { payload ->
+            runCatching { importSharedAudio(payload) }.onSuccess { track ->
+                mainHandler.post {
+                    handlingRemoteCommand = true
+                    try {
+                        play(track) {}
+                        seekTo(payload.positionMs)
+                        if (!payload.playing) controller?.pause()
+                        onSharedTrack(track)
+                    } finally { handlingRemoteCommand = false }
+                }
+            }.onFailure { failure -> mainHandler.post { onStatus("Audio share failed: ${failure.message ?: "unknown error"}") } }
         })
     }
+
+    override fun shareConnectTrack(track: MusicTrack, onStatus: (String) -> Unit) {
+        connectIoExecutor.execute {
+            runCatching {
+                val uri = Uri.parse(track.location)
+                val input = context.contentResolver.openInputStream(uri) ?: error("Cannot read the selected audio file")
+                val bytes = input.use { stream ->
+                    val out = ByteArrayOutputStream()
+                    val buffer = ByteArray(32 * 1024)
+                    var total = 0
+                    while (true) {
+                        val count = stream.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= 50 * 1024 * 1024) { "Audio file exceeds the 50 MB sharing limit" }
+                        out.write(buffer, 0, count)
+                    }
+                    out.toByteArray()
+                }
+                require(bytes.isNotEmpty()) { "Selected audio file is empty" }
+                val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                val extension = when (track.format.uppercase()) {
+                    "MPEG", "MPGA", "MP3" -> "mp3"
+                    "WAVE", "X-WAV", "WAV", "VND.WAVE" -> "wav"
+                    "AIFF", "X-AIFF" -> "aiff"
+                    "AU", "BASIC" -> "au"
+                    else -> track.format.substringAfterLast('/').substringBefore(';').take(12).filter { it.isLetterOrDigit() }.lowercase()
+                }
+                require(extension in setOf("mp3", "wav", "aiff", "aif", "au")) {
+                    "This format is not supported for Android-to-Windows sharing: ${track.format}"
+                }
+                sharedLocalTrackId = track.id
+                sharedRemoteTrackId = hash
+                connectTransport.sendSharedTrack(SharedAudioPayload(
+                    hash, track.title, track.artist, track.album, track.durationMs,
+                    extension, positionMs(), isPlaying(), bytes
+                ))
+            }.onSuccess { mainHandler.post { onStatus("Audio sent to the paired device") } }
+                .onFailure { failure -> mainHandler.post { onStatus("Audio share failed: ${failure.message ?: "unknown error"}") } }
+        }
+    }
+
+    private fun importSharedAudio(payload: SharedAudioPayload): MusicTrack {
+        val extension = payload.format.lowercase().take(12)
+        require(extension in setOf("mp3", "wav", "aiff", "aif", "au", "m4a", "flac", "ogg", "opus", "aac")) { "Unsupported shared audio format: $extension" }
+        val directory = File(context.filesDir, "shared_audio")
+        check(directory.exists() || directory.mkdirs()) { "Cannot create shared audio folder" }
+        val file = File(directory, "${payload.id}.$extension")
+        file.writeBytes(payload.bytes)
+        val track = MusicTrack(payload.id, payload.title, payload.artist, payload.album, payload.durationMs,
+            Uri.fromFile(file).toString(), extension.uppercase())
+        library = (library.filterNot { it.id == track.id } + track)
+        if (queue.none { it.id == track.id }) queue = queue + track
+        sharedLocalTrackId = null
+        sharedRemoteTrackId = track.id
+        return track
+    }
+
+    override fun connectTrackId(track: MusicTrack): String =
+        if (track.id == sharedLocalTrackId) sharedRemoteTrackId ?: track.id else track.id
+
+    override fun isConnectHost(): Boolean = connectHostRole
+    override fun isConnectTrackShared(track: MusicTrack): Boolean =
+        (track.id == sharedLocalTrackId && sharedRemoteTrackId != null) || track.id == sharedRemoteTrackId
 
     override fun confirmConnectPairing(confirmed: Boolean) {
         connectIoExecutor.execute { connectTransport.confirmPairing(confirmed) }
@@ -311,7 +427,7 @@ private class AndroidMusicPlatform(private val context: Context) : MusicPlatform
     override fun sendConnectCommand(command: String, trackId: String?, positionMs: Long) {
         connectIoExecutor.execute { connectTransport.sendCommand(command, trackId, positionMs) }
     }
-    override fun stopConnect() = connectTransport.stop()
+    override fun stopConnect(): Unit { connectTransport.stop(); connectHostRole = false; sharedLocalTrackId = null; sharedRemoteTrackId = null }
     override fun isConnectPaired(): Boolean = connectTransport.isPaired()
 
     override fun currentTrack(): MusicTrack? {

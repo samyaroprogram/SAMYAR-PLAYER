@@ -40,16 +40,27 @@ class LanConnectTransport {
         private const val ROLE_CLIENT = 2
         private const val TYPE_CONFIRM = 1
         private const val TYPE_COMMAND = 2
-        private const val MAX_FRAME = 4096
+        private const val TYPE_TRACK_START = 3
+        private const val TYPE_TRACK_CHUNK = 4
+        private const val TYPE_TRACK_END = 5
+        private const val MAX_FRAME = 32_768
         private const val MAX_TRACK_BYTES = 512
+        private const val MAX_SHARED_AUDIO_BYTES = 50 * 1024 * 1024
+        private const val TRACK_CHUNK_BYTES = 30_000
         private const val MAX_POSITION_MS = 86_400_000L
         private const val READ_TIMEOUT_MS = 30_000
-        private val MAGIC = byteArrayOf(0x53, 0x59, 0x43, 0x31)
-        private val ALLOWED = setOf("PLAY", "PAUSE", "SEEK", "NEXT", "PREVIOUS")
+        private val MAGIC = byteArrayOf(0x53, 0x59, 0x43, 0x32)
+        private val ALLOWED = setOf("PLAY", "PAUSE", "SEEK", "NEXT", "PREVIOUS", "SYNC")
     }
 
     private data class LanBinding(val address: Inet4Address, val prefix: Int)
     private data class Frame(val type: Int, val sequence: Long, val payload: ByteArray)
+    private data class IncomingTrack(
+        val id: String, val title: String, val artist: String, val album: String,
+        val durationMs: Long, val format: String, val positionMs: Long,
+        val playing: Boolean, val expectedBytes: Int, val bytes: ByteArrayOutputStream = ByteArrayOutputStream(),
+        var nextChunkIndex: Int = 0
+    )
 
     private val stateLock = Any()
     private val outputLock = Any()
@@ -68,10 +79,11 @@ class LanConnectTransport {
     @Volatile private var output: DataOutputStream? = null
     @Volatile private var onStatusCallback: ((String) -> Unit)? = null
     @Volatile private var onCommandCallback: ((String, String?, Long) -> Unit)? = null
+    @Volatile private var onSharedTrackCallback: ((SharedAudioPayload) -> Unit)? = null
     private var outgoingSequence = 0L
 
-    fun startHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
-        val id = begin(onStatus, onCommand)
+    fun startHost(onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit, onSharedTrack: (SharedAudioPayload) -> Unit = {}) {
+        val id = begin(onStatus, onCommand, onSharedTrack)
         thread(name = "SamyarConnectHost", isDaemon = true) {
             try {
                 val binding = findLanBinding() ?: error("No active private IPv4 network interface")
@@ -101,8 +113,8 @@ class LanConnectTransport {
         }
     }
 
-    fun connect(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit) {
-        val id = begin(onStatus, onCommand)
+    fun connect(host: String, onStatus: (String) -> Unit, onCommand: (String, String?, Long) -> Unit, onSharedTrack: (SharedAudioPayload) -> Unit = {}) {
+        val id = begin(onStatus, onCommand, onSharedTrack)
         thread(name = "SamyarConnectClient", isDaemon = true) {
             try {
                 require(host.isNotBlank() && host.length <= 253) { "Invalid host address" }
@@ -145,7 +157,7 @@ class LanConnectTransport {
         }
     }
 
-    /** Sends only the five explicitly supported commands over an authenticated session. */
+    /** Sends supported playback commands over an authenticated session. */
     fun sendCommand(command: String, trackId: String? = null, positionMs: Long = 0L) {
         val id = generation
         if (!active(id) || !paired) return
@@ -173,14 +185,69 @@ class LanConnectTransport {
         }.toByteArray()
         synchronized(outputLock) {
             if (!active(id) || !paired) return
-            check(outgoingSequence < Long.MAX_VALUE) { "Sequence exhausted" }
-            outgoingSequence += 1
             try {
-                writeFrame(TYPE_COMMAND, outgoingSequence, payloadBytes, id)
+                sendSequencedFrame(TYPE_COMMAND, payloadBytes, id)
             } catch (failure: Throwable) {
                 fail(failure, id)
             }
         }
+    }
+
+    /** Sends a user-selected audio file over the already authenticated and encrypted LAN session. */
+    fun sendSharedTrack(track: SharedAudioPayload) {
+        val id = generation
+        check(active(id) && paired) { "Connect is not paired" }
+        require(track.id.matches(Regex("[0-9a-f]{64}"))) { "Invalid shared track fingerprint" }
+        require(track.bytes.isNotEmpty() && track.bytes.size <= MAX_SHARED_AUDIO_BYTES) { "Audio file must be between 1 byte and 50 MB" }
+        val actualFingerprint = MessageDigest.getInstance("SHA-256").digest(track.bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        require(actualFingerprint == track.id) { "Shared audio fingerprint does not match file content" }
+        require(track.durationMs in 0L..MAX_POSITION_MS && track.positionMs in 0L..MAX_POSITION_MS) { "Invalid playback position" }
+        require(track.format.length in 1..12 && track.format.all { it.isLetterOrDigit() }) { "Invalid audio format" }
+        val metadata = ByteArrayOutputStream().also { bytes ->
+            DataOutputStream(bytes).use { data ->
+                data.writeUTF(track.id)
+                data.writeUTF(track.title.take(180))
+                data.writeUTF(track.artist.take(180))
+                data.writeUTF(track.album.take(180))
+                data.writeLong(track.durationMs)
+                data.writeUTF(track.format.uppercase(Locale.ROOT))
+                data.writeLong(track.positionMs)
+                data.writeBoolean(track.playing)
+                data.writeInt(track.bytes.size)
+            }
+        }.toByteArray()
+        try {
+            synchronized(outputLock) {
+                check(active(id) && paired) { "Connect is not paired" }
+                sendSequencedFrame(TYPE_TRACK_START, metadata, id)
+                var offset = 0
+                var chunkIndex = 0
+                while (offset < track.bytes.size) {
+                    val count = minOf(TRACK_CHUNK_BYTES, track.bytes.size - offset)
+                    val chunk = ByteArrayOutputStream(count + 4).also { bytes ->
+                        DataOutputStream(bytes).use { data ->
+                            data.writeInt(chunkIndex)
+                            data.write(track.bytes, offset, count)
+                        }
+                    }.toByteArray()
+                    sendSequencedFrame(TYPE_TRACK_CHUNK, chunk, id)
+                    offset += count
+                    chunkIndex += 1
+                }
+                sendSequencedFrame(TYPE_TRACK_END, ByteArray(0), id)
+            }
+        } catch (failure: Throwable) {
+            fail(failure, id)
+            throw failure
+        }
+        status("Shared ${track.title.take(80)} with the paired device", id)
+    }
+
+    private fun sendSequencedFrame(type: Int, payload: ByteArray, id: Int) {
+        check(outgoingSequence < Long.MAX_VALUE) { "Sequence exhausted" }
+        outgoingSequence += 1
+        writeFrame(type, outgoingSequence, payload, id)
     }
 
     fun stop() {
@@ -206,6 +273,7 @@ class LanConnectTransport {
             output = null
             onStatusCallback = null
             onCommandCallback = null
+            onSharedTrackCallback = null
             outgoingSequence = 0L
         }
     }
@@ -214,7 +282,8 @@ class LanConnectTransport {
 
     private fun begin(
         onStatus: (String) -> Unit,
-        onCommand: (String, String?, Long) -> Unit
+        onCommand: (String, String?, Long) -> Unit,
+        onSharedTrack: (SharedAudioPayload) -> Unit
     ): Int {
         stop()
         synchronized(stateLock) {
@@ -222,6 +291,7 @@ class LanConnectTransport {
             stopped = false
             onStatusCallback = onStatus
             onCommandCallback = onCommand
+            onSharedTrackCallback = onSharedTrack
             return generation
         }
     }
@@ -257,7 +327,7 @@ class LanConnectTransport {
         agreement.init(localPair.private)
         agreement.doPhase(peerKey, true)
         val shared = agreement.generateSecret()
-        val keyMaterial = hkdfSha256(shared, serverNonce + clientNonce, "SAMYAR-CONNECT-v1".toByteArray() + transcript, 160)
+        val keyMaterial = hkdfSha256(shared, serverNonce + clientNonce, "SAMYAR-CONNECT-v2".toByteArray() + transcript, 160)
         shared.fill(0)
         val sasKey = keyMaterial.copyOfRange(0, 32)
         val hostToClientKey = keyMaterial.copyOfRange(32, 64)
@@ -307,6 +377,7 @@ class LanConnectTransport {
 
     private fun readerLoop(id: Int) {
         var incomingSequence = 0L
+        var incomingTrack: IncomingTrack? = null
         while (active(id)) {
             val frame = readFrame(id)
             if (!paired) {
@@ -326,13 +397,61 @@ class LanConnectTransport {
                     }
                 }
             } else {
-                require(frame.type == TYPE_COMMAND) { "Unexpected frame type" }
                 require(frame.sequence == incomingSequence + 1L && frame.sequence > 0L) {
-                    "Invalid or replayed command sequence"
+                    "Invalid or replayed frame sequence"
                 }
                 incomingSequence = frame.sequence
-                val command = decodeCommand(frame.payload)
-                onCommandCallback?.invoke(command.first, command.second, command.third)
+                when (frame.type) {
+                    TYPE_COMMAND -> {
+                        require(incomingTrack == null) { "Command received during audio transfer" }
+                        val command = decodeCommand(frame.payload)
+                        onCommandCallback?.invoke(command.first, command.second, command.third)
+                    }
+                    TYPE_TRACK_START -> {
+                        require(incomingTrack == null) { "Overlapping audio transfers are not allowed" }
+                        val data = DataInputStream(ByteArrayInputStream(frame.payload))
+                        val idText = data.readUTF()
+                        val title = data.readUTF()
+                        val artist = data.readUTF()
+                        val album = data.readUTF()
+                        val duration = data.readLong()
+                        val format = data.readUTF()
+                        val position = data.readLong()
+                        val playing = data.readBoolean()
+                        val size = data.readInt()
+                        require(data.available() == 0 && idText.matches(Regex("[0-9a-f]{64}"))) { "Invalid shared track metadata" }
+                        require(duration in 0L..MAX_POSITION_MS && position in 0L..MAX_POSITION_MS && (duration == 0L || position <= duration)) { "Invalid shared track timing" }
+                        require(format.length in 1..12 && format.all { it.isLetterOrDigit() }) { "Invalid shared track format" }
+                        require(size in 1..MAX_SHARED_AUDIO_BYTES) { "Shared audio file exceeds 50 MB" }
+                        incomingTrack = IncomingTrack(idText, title.take(180), artist.take(180), album.take(180), duration, format, position, playing, size)
+                    }
+                    TYPE_TRACK_CHUNK -> {
+                        val transfer = incomingTrack ?: error("Audio chunk without transfer header")
+                        val data = DataInputStream(ByteArrayInputStream(frame.payload))
+                        val chunkIndex = data.readInt()
+                        require(chunkIndex == transfer.nextChunkIndex) { "Audio chunk sequence mismatch" }
+                        val chunk = ByteArray(data.available())
+                        data.readFully(chunk)
+                        require(chunk.isNotEmpty() && chunk.size <= TRACK_CHUNK_BYTES &&
+                            transfer.bytes.size().toLong() + chunk.size <= transfer.expectedBytes.toLong()) { "Invalid audio chunk size" }
+                        transfer.bytes.write(chunk)
+                        transfer.nextChunkIndex += 1
+                    }
+                    TYPE_TRACK_END -> {
+                        val transfer = incomingTrack ?: error("Audio transfer end without header")
+                        require(frame.payload.isEmpty() && transfer.bytes.size() == transfer.expectedBytes) { "Incomplete audio transfer" }
+                        val audio = transfer.bytes.toByteArray()
+                        val actualId = MessageDigest.getInstance("SHA-256").digest(audio).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                        require(actualId == transfer.id) { "Shared audio checksum mismatch" }
+                        incomingTrack = null
+                        onSharedTrackCallback?.invoke(SharedAudioPayload(
+                            transfer.id, transfer.title, transfer.artist, transfer.album,
+                            transfer.durationMs, transfer.format, transfer.positionMs,
+                            transfer.playing, audio
+                        ))
+                    }
+                    else -> error("Unexpected frame type")
+                }
             }
         }
     }
@@ -452,6 +571,7 @@ class LanConnectTransport {
             output = null
             onStatusCallback = null
             onCommandCallback = null
+            onSharedTrackCallback = null
             outgoingSequence = 0L
         }
     }

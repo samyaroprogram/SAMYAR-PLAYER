@@ -31,14 +31,14 @@ All items below are in the requested product scope. A checked box means the feat
 - [x] Shared playback-sync model and validation/replay guard (unit tested)
 - [x] Explicit pairing confirmation on both devices using a six-digit short-authentication string derived from ephemeral P-256 ECDH
 - [x] Windows and Android can each act as host or client on a private IPv4 subnet (manual IP entry; no discovery yet)
-- [ ] Full state synchronization and drift correction (current implementation sends remote playback commands only)
+- [x] Host-led playback-position synchronization with a one-second heartbeat and drift correction (two-device timing QA pending)
 - [x] Remote-control mode for play, pause, seek, next and previous on the paired device's current queue
-- [ ] LAN-only audio file transfer with explicit per-transfer approval
+- [x] LAN-only audio file transfer after an explicit Share current track action; SHA-256 verified, 50 MB maximum
 - [ ] Shared queue and optional metadata/playlist/favorites sync
 - [ ] Connected-device list, revoke pairing, stop session and disconnect controls
 - [x] Directional AES-GCM encryption + HMAC-SHA256 authentication, sequence/replay checks, bounded frames and private-subnet checks implemented in the transport
 - [ ] Two-device Android/Windows integration, firewall and security review tests; do not treat LAN transport as release-certified until these pass
-- [ ] mDNS/QR discovery, persistent peer list/revocation, shared queue/metadata sync and explicit audio transfer (not implemented)
+- [ ] mDNS/QR discovery, persistent peer list/revocation and shared queue/metadata sync
 
 ## Platform polish
 - [ ] Windows compact mini-player / always-on-top mode

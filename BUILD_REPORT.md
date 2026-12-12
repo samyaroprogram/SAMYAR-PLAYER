@@ -56,7 +56,7 @@ The installer tasks completed successfully and wrote both files. This confirms p
 - Recently played/top artists and configurable-period statistics; current history records sessions after a 10-second listening threshold.
 - Full metadata/tag/artwork support and additional codecs beyond the currently documented Windows decoder set.
 - Crossfade, gapless playback, sleep timer, persistent shuffle/repeat settings and smart filters.
-- SAMYAR Connect mDNS/QR discovery, persistent peer list/revocation, shared library/queue/playlist synchronization, drift-corrected state snapshots and audio-file transfer.
+- SAMYAR Connect mDNS/QR discovery, persistent peer list/revocation, and shared library/queue/playlist synchronization. Two-device audio transfer and drift-correction acceptance tests remain outstanding.
 - Two-device Android/Windows LAN security, firewall and end-to-end acceptance tests.
 
 ## 2026-12-11 — expanded feature scope
@@ -125,3 +125,15 @@ This working copy is an implementation preview, not a completed/release-certifie
 - Android-specific compilation cannot run in this Windows workspace because no Android SDK path is configured. A new GitHub Actions run on the pushed commit is required to verify Android source/API compatibility and build the APK. No real phone or two-device LAN test has been performed.
 - After replacing the unavailable `AudioListener` API with Media3 `AnalyticsListener`, Android Kotlin compilation and APK packaging passed in GitHub Actions run `48876275436` on commit `fdb3cc5`. The uploaded artifact is `SAMYAR-PLAYER-Android-APK` (12,521,597 bytes; artifact expires 2026-12-25). This verifies the APK build, not real-device playback/equalizer behavior.
 - The Connect transport encrypts/authenticates frames in source, but it has not received an independent security review or cross-platform integration test; do not treat it as release-certified.
+
+
+## 2026-12-12 ? SAMYAR Connect audio sharing and synchronized playback
+
+- Added explicit user-triggered audio transfer to the already paired, encrypted LAN connection. Audio is never transferred automatically; the user must press **Share current track with other device**.
+- Added bounded encrypted transfer frames with ordered sequence validation, a 50 MB maximum, SHA-256 verification at sender and receiver, and per-platform storage/import. Windows-supported shared formats are MP3, WAV, AIFF, AIF and AU.
+- The receiving device imports and starts the shared track at the sender's reported position/state. Local playback controls on either device are forwarded while the shared track is active. The host sends a position heartbeat approximately every second; the peer corrects drift when it exceeds 180 ms.
+- Updated Android `versionCode` to 3 / `versionName` to 0.2.0 and Windows package version to 0.2.0.
+- Verified locally after the implementation: `:composeApp:desktopTest :composeApp:compileKotlinDesktop :composeApp:packageMsi :composeApp:packageExe` PASS, exit 0. All eight common tests passed (4 feature-core tests and 4 sync-guard tests). One pre-existing Compose `painterResource(String)` deprecation warning remains.
+- Verified Windows installers: `composeApp/build/compose/binaries/main/msi/SAMYARPLAYER-0.2.0.msi` (61,849,335 bytes) and `composeApp/build/compose/binaries/main/exe/SAMYARPLAYER-0.2.0.exe` (62,517,760 bytes).
+- Android build could not be run locally because this Windows workspace has no Android SDK installation or `ANDROID_HOME` / `sdk.dir`. GitHub Actions Android build is required to verify Android source compilation and produce the APK.
+- Not yet verified: transfer between the actual Android phone and Windows PC, real audio output on both devices, firewall behavior, file-format compatibility on the user's particular audio file, and measured sync drift. Do not describe this feature as device-tested until that acceptance test passes.

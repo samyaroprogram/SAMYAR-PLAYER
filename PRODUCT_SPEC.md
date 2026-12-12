@@ -10,7 +10,7 @@ This document is the source of truth for implementation. A screen or button is n
 
 - The shared app now has persistent local playlists, an editable queue, favorites, listening-session history/statistics, an LRC lyrics screen and EQ presets. Android uses SharedPreferences; Windows uses chunked Java Preferences. The specified SQLDelight/SQLite schema, migrations, backup/restore and repository layer remain outstanding.
 - Windows has a real 5-band PCM EQ. Android has a native audio-session `Equalizer` bridge, but support varies by device and needs real-phone verification.
-- SAMYAR Connect currently supports manual-IP host/client pairing and remote play/pause/seek/next/previous over a private IPv4 subnet. It uses ephemeral P-256 ECDH, a six-digit SAS confirmed on both sides, directional AES-GCM keys, HMAC-SHA256 frame authentication and replay checks. It does not yet sync libraries/queues/playlists, discover devices with mDNS/QR, persist peer identities, or transfer audio.
+- SAMYAR Connect supports manual-IP host/client pairing and remote play/pause/seek/next/previous over a private IPv4 subnet. It uses ephemeral P-256 ECDH, a six-digit SAS confirmed on both sides, directional AES-GCM keys, HMAC-SHA256 frame authentication and replay checks. The current development branch adds explicit, user-triggered transfer of one selected audio file (up to 50 MB) and host-led playback-position correction. Library/queue/playlist sync, mDNS/QR discovery, and persistent peer identities remain outstanding. Two-device transfer and sync QA are still required.
 - Desktop shared-code compilation/tests pass. Android-specific build and phone QA, plus two-device LAN integration/security review, remain release gates. See `BUILD_REPORT.md` and `docs/ROADMAP.md` for the exact state.
 
 ## 1. Brand and experience
@@ -80,8 +80,8 @@ This document is the source of truth for implementation. A screen or button is n
 - No paid API, subscription, VPS, hosted backend, Firebase, hosted Supabase, cloud storage, cloud sync, mandatory login, or analytics tracker.
 
 ## 8. Local Wi-Fi synchronization (optional, after core player)
-- Explicit opt-in and device pairing on the same local network only.
-- Sync metadata, playlists, favorites, and settings; do not automatically transfer audio files.
+- Explicit opt-in and device pairing on the same local network only. Audio sharing requires a separate explicit Share current track action.
+- Sync playback state and allow audio transfer only after an explicit user action on the paired session. Never transfer audio automatically. Audio payloads remain on the private LAN and use the authenticated/encrypted session; enforce a conservative size limit and verify a SHA-256 fingerprint before saving.
 - No cloud relay, public internet listener, port-forwarding instructions, or hosted server.
 - Use short-lived pairing token/QR or equivalent authenticated pairing, encrypted transport where feasible, confirmation on both devices, replay protection, and clear stop/disconnect controls.
 - Handle duplicate/conflicting edits with deterministic conflict rules and user-visible results.

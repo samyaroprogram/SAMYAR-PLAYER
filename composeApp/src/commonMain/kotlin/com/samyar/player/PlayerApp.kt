@@ -136,15 +136,43 @@ fun PlayerApp(platform: MusicPlatform) {
     fun handleRemoteCommand(command: String, trackId: String?, remotePosition: Long) {
         when (command) {
             "PLAY" -> {
-                val target = trackId?.let { id -> tracks.firstOrNull { it.id == id } }
-                if (target != null) platform.play(target) {} else if (!platform.isPlaying()) platform.togglePlayback()
-                if (remotePosition > 0L) platform.seekTo(remotePosition)
+                val target = trackId?.let { id -> tracks.firstOrNull { platform.connectTrackId(it) == id } }
+                if (trackId != null) {
+                    if (target != null && platform.currentTrack()?.id != target.id) platform.play(target) {}
+                    else if (target != null && !platform.isPlaying()) platform.togglePlayback()
+                    if (target != null && remotePosition > 0L) platform.seekTo(remotePosition)
+                } else if (!platform.isPlaying()) platform.togglePlayback()
             }
-            "PAUSE" -> if (platform.isPlaying()) platform.togglePlayback()
-            "SEEK" -> platform.seekTo(remotePosition)
+            "PAUSE" -> {
+                val matches = trackId == null || platform.currentTrack()?.let { platform.connectTrackId(it) == trackId } == true
+                if (matches && platform.isPlaying()) platform.togglePlayback()
+            }
+            "SEEK" -> {
+                val matches = trackId == null || platform.currentTrack()?.let { platform.connectTrackId(it) == trackId } == true
+                if (matches) platform.seekTo(remotePosition)
+            }
+            "SYNC" -> {
+                val target = trackId?.let { id -> tracks.firstOrNull { platform.connectTrackId(it) == id } }
+                if (target != null) {
+                    if (platform.currentTrack()?.id != target.id) platform.play(target) {}
+                    val drift = kotlin.math.abs(platform.positionMs() - remotePosition)
+                    if (drift > 180L) platform.seekTo(remotePosition)
+                }
+            }
             "NEXT" -> platform.next()
             "PREVIOUS" -> platform.previous()
         }
+    }
+
+    fun handleSharedTrack(track: MusicTrack) {
+        tracks = (tracks.filterNot { it.id == track.id } + track)
+        if (queueIds.none { it == track.id }) {
+            queueIds = queueIds + track.id
+            platform.setQueueTrackIds(queueIds)
+        }
+        current = track
+        error = null
+        connectStatus = "Received and playing ${track.title}"
     }
 
     LaunchedEffect(platform) {
@@ -160,6 +188,7 @@ fun PlayerApp(platform: MusicPlatform) {
             },
             onError = { message -> error = message; scanning = false }
         )
+        var lastConnectSyncAt = 0L
         while (true) {
             val active = platform.currentTrack()
             if (!platform.recordsHistoryInBackground() && historyTracker.sample(platform, active?.id, active != null && platform.isPlaying())) {
@@ -174,6 +203,11 @@ fun PlayerApp(platform: MusicPlatform) {
             if (eqSupported) eqBands = platform.equalizerBandsDb()
             if (platform.supportsVisualizer()) levels = platform.visualizerLevels()
             connectPaired = platform.isConnectPaired()
+            val syncNow = platform.nowEpochMs()
+            if (platform.isConnectHost() && connectPaired && active != null && platform.isConnectTrackShared(active) && syncNow - lastConnectSyncAt >= 1_000L) {
+                platform.sendConnectCommand("SYNC", platform.connectTrackId(active), platform.positionMs())
+                lastConnectSyncAt = syncNow
+            }
             delay(300)
         }
     }
@@ -215,11 +249,12 @@ fun PlayerApp(platform: MusicPlatform) {
                                 onHistoryRefresh = { history = platform.playHistory() },
                                 connectStatus = connectStatus, connectHost = connectHost, connectPaired = connectPaired,
                                 onConnectHostChange = { connectHost = it },
-                                onConnectHost = { platform.startConnectHost({ connectStatus = it }, ::handleRemoteCommand) },
-                                onConnectToHost = { platform.connectToHost(connectHost.trim(), { connectStatus = it }, ::handleRemoteCommand) },
+                                onConnectHost = { platform.startConnectHost({ connectStatus = it }, ::handleRemoteCommand, ::handleSharedTrack) },
+                                onConnectToHost = { platform.connectToHost(connectHost.trim(), { connectStatus = it }, ::handleRemoteCommand, ::handleSharedTrack) },
                                 onConnectConfirm = { platform.confirmConnectPairing(true) },
                                 onConnectStop = { platform.stopConnect(); connectStatus = "Disconnected" },
-                                onConnectSend = { command, pos -> platform.sendConnectCommand(command, null, pos) }
+                                onConnectSend = { command, pos -> platform.sendConnectCommand(command, null, pos) },
+                                onShareCurrent = { current?.let { track -> platform.shareConnectTrack(track) { connectStatus = it } } }
                             )
                             DesktopMiniPlayer(current, playing, position, duration, { page = PlayerPage.NowPlaying }, platform)
                         }
@@ -245,11 +280,12 @@ fun PlayerApp(platform: MusicPlatform) {
                             onHistoryRefresh = { history = platform.playHistory() },
                             connectStatus = connectStatus, connectHost = connectHost, connectPaired = connectPaired,
                             onConnectHostChange = { connectHost = it },
-                            onConnectHost = { platform.startConnectHost({ connectStatus = it }, ::handleRemoteCommand) },
-                            onConnectToHost = { platform.connectToHost(connectHost.trim(), { connectStatus = it }, ::handleRemoteCommand) },
+                            onConnectHost = { platform.startConnectHost({ connectStatus = it }, ::handleRemoteCommand, ::handleSharedTrack) },
+                            onConnectToHost = { platform.connectToHost(connectHost.trim(), { connectStatus = it }, ::handleRemoteCommand, ::handleSharedTrack) },
                             onConnectConfirm = { platform.confirmConnectPairing(true) },
                             onConnectStop = { platform.stopConnect(); connectStatus = "Disconnected" },
-                            onConnectSend = { command, pos -> platform.sendConnectCommand(command, null, pos) }
+                            onConnectSend = { command, pos -> platform.sendConnectCommand(command, null, pos) },
+                            onShareCurrent = { current?.let { track -> platform.shareConnectTrack(track) { connectStatus = it } } }
                         )
                         MobileMiniPlayer(current, playing, position, duration, { page = PlayerPage.NowPlaying }, platform)
                         MobileNavigation(page, { page = it })
@@ -357,7 +393,8 @@ private fun ColumnScope.PlayerContent(
     onQueueChange: (List<String>) -> Unit, onPlaylistsChange: () -> Unit, onHistoryRefresh: () -> Unit,
     connectStatus: String, connectHost: String, connectPaired: Boolean,
     onConnectHostChange: (String) -> Unit, onConnectHost: () -> Unit, onConnectToHost: () -> Unit,
-    onConnectConfirm: () -> Unit, onConnectStop: () -> Unit, onConnectSend: (String, Long) -> Unit
+    onConnectConfirm: () -> Unit, onConnectStop: () -> Unit, onConnectSend: (String, Long) -> Unit,
+    onShareCurrent: () -> Unit
 ) {
     Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (mobile) 16.dp else 28.dp, vertical = if (mobile) 8.dp else 12.dp)) {
         when (page) {
@@ -373,8 +410,8 @@ private fun ColumnScope.PlayerContent(
             PlayerPage.Playlists -> PlaylistsPage(playlists, tracks, current, platform, onPlay, onQueueChange, onPlaylistsChange, mobile)
             PlayerPage.Stats -> StatsPage(history, tracks, onHistoryRefresh)
             PlayerPage.Lyrics -> LyricsPage(current, position, platform)
-            PlayerPage.Connect -> ConnectPage(connectStatus, connectHost, connectPaired, position,
-                onConnectHostChange, onConnectHost, onConnectToHost, onConnectConfirm, onConnectStop, onConnectSend)
+            PlayerPage.Connect -> ConnectPage(connectStatus, connectHost, connectPaired, position, current,
+                onConnectHostChange, onConnectHost, onConnectToHost, onConnectConfirm, onConnectStop, onConnectSend, onShareCurrent)
             PlayerPage.NowPlaying -> NowPlayingPage(current, playing, position, duration, levels, platform, mobile,
                 onOpenEqualizer = { navigate(PlayerPage.Equalizer) }, onOpenLyrics = { navigate(PlayerPage.Lyrics) })
             PlayerPage.Equalizer -> EqualizerPage(eqSupported, eqEnabled, eqBands, levels, onEqEnabled, onEqBand)
@@ -722,9 +759,10 @@ private fun LyricsPage(track: MusicTrack?, position: Long, platform: MusicPlatfo
 
 @Composable
 private fun ConnectPage(
-    status: String, host: String, paired: Boolean, position: Long,
+    status: String, host: String, paired: Boolean, position: Long, current: MusicTrack?,
     onHostChange: (String) -> Unit, onHost: () -> Unit, onConnect: () -> Unit,
-    onConfirm: () -> Unit, onStop: () -> Unit, onSend: (String, Long) -> Unit
+    onConfirm: () -> Unit, onStop: () -> Unit, onSend: (String, Long) -> Unit,
+    onShareCurrent: () -> Unit
 ) {
     val needsConfirmation = !paired && (status.contains("Pairing code") || status.contains("Peer confirmed"))
     val busy = paired || status.startsWith("Hosting on") || status.startsWith("Connecting") ||
@@ -763,7 +801,13 @@ private fun ConnectPage(
             Spacer(Modifier.height(16.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Panel).padding(17.dp)) {
                 Text("REMOTE PLAYBACK", color = Cyan, fontSize = 9.sp, letterSpacing = 1.5.sp, fontWeight = FontWeight.Bold)
-                Text("Commands control the other device's current queue. Music files are not transferred.", color = TextMuted, fontSize = 10.sp)
+                Text("Both devices must use SAMYAR PLAYER 0.2.0. The host is the timing reference, and playback controls on either device are mirrored. Share the current audio file once; transfer starts only when you press the button, with a 50 MB maximum.", color = TextMuted, fontSize = 10.sp)
+                Spacer(Modifier.height(10.dp))
+                Text(current?.let { "Selected: ${it.title} - ${it.artist}" } ?: "Start a song first to share it.", color = TextMuted, fontSize = 10.sp)
+                Button(onClick = onShareCurrent, enabled = current != null, modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = Ink)) {
+                    Text("Share current track with other device")
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { onSend("PREVIOUS", 0L) }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = PanelRaised)) { Text("Previous") }
